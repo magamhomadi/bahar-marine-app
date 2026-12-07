@@ -49,7 +49,9 @@ fun MapLibreScreen(
     val context = LocalContext.current
     val mapView = remember {
         MapLibre.getInstance(context)
-        MapView(context)
+        MapView(context).apply {
+            onCreate(null)
+        }
     }
 
     DisposableEffect(mapView) {
@@ -64,37 +66,42 @@ fun MapLibreScreen(
 
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
-            factory = { mapView },
+            factory = {
+                mapView.apply {
+                    getMapAsync { map ->
+                        val offlineStyleJson = resolveOfflineChartStyle(context)
+                        map.setStyle(Style.Builder().fromJson(offlineStyleJson))
+                    }
+                }
+            },
             update = { view ->
                 view.getMapAsync { map ->
-                    val offlineStyleJson = resolveOfflineChartStyle(context)
-                    map.setStyle(Style.Builder().fromJson(offlineStyleJson)) {
-                        currentFix?.let { fix ->
-                            map.animateCamera(
-                                CameraUpdateFactory.newLatLngZoom(
-                                    LatLng(fix.latitude, fix.longitude),
-                                    12.5
-                                )
+                    if (map.style == null) return@getMapAsync
+                    currentFix?.let { fix ->
+                        map.animateCamera(
+                            CameraUpdateFactory.newLatLngZoom(
+                                LatLng(fix.latitude, fix.longitude),
+                                12.5
                             )
+                        )
+                    }
+                    map.clear()
+                    waypoints.forEach { wp ->
+                        map.addMarker(
+                            MarkerOptions()
+                                .position(LatLng(wp.latitude, wp.longitude))
+                                .title("${wp.name} (${wp.category.labelAr})")
+                        )
+                    }
+                    map.setOnInfoWindowClickListener { marker ->
+                        val target = waypoints.firstOrNull {
+                            it.latitude == marker.position.latitude &&
+                                it.longitude == marker.position.longitude
                         }
-                        map.clear()
-                        waypoints.forEach { wp ->
-                            map.addMarker(
-                                MarkerOptions()
-                                    .position(LatLng(wp.latitude, wp.longitude))
-                                    .title("${wp.name} (${wp.category.labelAr})")
-                            )
+                        if (target != null) {
+                            onNavigateToTarget(target)
                         }
-                        map.setOnInfoWindowClickListener { marker ->
-                            val target = waypoints.firstOrNull {
-                                it.latitude == marker.position.latitude &&
-                                    it.longitude == marker.position.longitude
-                            }
-                            if (target != null) {
-                                onNavigateToTarget(target)
-                            }
-                            true
-                        }
+                        true
                     }
                 }
             },
