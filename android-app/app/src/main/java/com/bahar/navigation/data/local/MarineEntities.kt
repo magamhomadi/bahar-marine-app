@@ -8,7 +8,13 @@ import androidx.room.PrimaryKey
 enum class WaypointCategory(val labelAr: String) {
     FISHING_SPOT("موقع صيد"),
     SIGNAL_COVERAGE("نقطة تغطية اتصال"),
-    HAZARD_REEF("منطقة خطر / شعاب")
+    HAZARD_REEF("منطقة خطر / شعاب"),
+    HOME_PORT("الميناء / الانطلاق")
+}
+
+enum class MarineZoneType(val labelAr: String) {
+    DANGER_REEF("منطقة خطرة / شعاب"),
+    FISHING_HOTSPOT("منطقة صيد وفيرة")
 }
 
 @Entity(tableName = "waypoints")
@@ -21,6 +27,20 @@ data class WaypointEntity(
     val notes: String = "",
     val voiceNotePath: String? = null,
     val createdAtEpochMs: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "marine_zones")
+data class MarineZoneEntity(
+    @PrimaryKey val id: String,
+    val name: String,
+    val type: MarineZoneType,
+    val latitude: Double,
+    val longitude: Double,
+    val radiusMeters: Double = 250.0,
+    val seasonLabel: String = "",
+    val description: String = "",
+    val source: String = "local",
+    val updatedAtEpochMs: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "tracks")

@@ -13,8 +13,8 @@ android {
         applicationId = "com.bahar.navigation"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 12
-        versionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.2.0"
+        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 13
+        versionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.3.0"
 
         val activationSecret = System.getenv("ACTIVATION_SECRET")
             ?: (project.findProperty("ACTIVATION_SECRET") as String?)
@@ -25,6 +25,12 @@ android {
             ?: (project.findProperty("SUPPORT_WHATSAPP_PHONE") as String?)
             ?: "966500000000"
         buildConfigField("String", "SUPPORT_WHATSAPP_PHONE", "\"$supportWhatsapp\"")
+
+        buildConfigField(
+            "String",
+            "MARINE_ZONES_URL",
+            "\"https://firestore.googleapis.com/v1/projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/marine_zones\""
+        )
     }
 
     signingConfigs {

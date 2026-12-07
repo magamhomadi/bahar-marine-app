@@ -1,34 +1,61 @@
 package com.bahar.navigation.ui.screens
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.bahar.navigation.data.local.WaypointEntity
+import com.bahar.navigation.location.CompassReading
+import com.bahar.navigation.location.MarineCompassEngine
 import com.bahar.navigation.location.MarineLocationFix
 import com.bahar.navigation.location.OfflineGpsEngine
+import kotlin.math.roundToInt
 
 @Composable
 fun CompassNavigationScreen(
     currentFix: MarineLocationFix?,
-    targetWaypoint: WaypointEntity?
+    compassReading: CompassReading,
+    targetWaypoint: WaypointEntity?,
+    homePortWaypoint: WaypointEntity?,
+    onNavigateToPort: () -> Unit,
+    onSwitchToMap: () -> Unit
 ) {
+    val haptic = LocalHapticFeedback.current
+    val boatHeadingDeg = MarineCompassEngine.resolveBoatHeadingDeg(
+        compassAzimuthDeg = compassReading.azimuthDeg,
+        gpsBearingDeg = currentFix?.bearingDeg,
+        speedKnots = currentFix?.speedKnots ?: 0.0,
+        hasCompassHardware = compassReading.hasCompassHardware
+    )
+
     val bearingToTarget = if (currentFix != null && targetWaypoint != null) {
         OfflineGpsEngine.bearingDegrees(
             currentFix.latitude,
@@ -37,13 +64,13 @@ fun CompassNavigationScreen(
             targetWaypoint.longitude
         )
     } else {
-        currentFix?.bearingDeg ?: 0f
+        boatHeadingDeg
     }
 
-    val relativeArrowAngle = if (currentFix != null && targetWaypoint != null) {
-        (bearingToTarget - currentFix.bearingDeg + 360f) % 360f
+    val relativeArrowAngle = if (targetWaypoint != null) {
+        ((bearingToTarget - boatHeadingDeg) + 360f) % 360f
     } else {
-        bearingToTarget
+        (360f - boatHeadingDeg) % 360f
     }
 
     val distanceMeters = if (currentFix != null && targetWaypoint != null) {
@@ -57,86 +84,217 @@ fun CompassNavigationScreen(
         0.0
     }
     val distanceNm = distanceMeters / 1852.0
+    val distanceDisplay = when {
+        targetWaypoint == null -> "—"
+        currentFix == null -> "بانتظار GPS"
+        distanceMeters < 1000.0 -> "${distanceMeters.roundToInt()} متر"
+        else -> "${"%.2f".format(distanceNm)} ميل بحري"
+    }
 
+    val etaDisplay = run {
+        val speedKnots = currentFix?.speedKnots ?: 0.0
+        when {
+            targetWaypoint == null -> "—"
+            currentFix == null -> "—"
+            speedKnots < 0.5 -> "متوقف"
+            else -> {
+                val hours = distanceNm / speedKnots
+                val totalMinutes = (hours * 60.0).roundToInt().coerceAtLeast(1)
+                if (totalMinutes >= 60) {
+                    val h = totalMinutes / 60
+                    val m = totalMinutes % 60
+                    "${h}س ${m}د"
+                } else {
+                    "$totalMinutes دقيقة"
+                }
+            }
+        }
+    }
+
+    val isUsingGpsCourse = (currentFix?.speedKnots ?: 0.0) * 1.852 > MarineCompassEngine.GPS_BLEND_MIN_SPEED_KMH
     val primaryColor = MaterialTheme.colorScheme.primary
     val accentColor = MaterialTheme.colorScheme.secondary
+    val onSurfaceColor = MaterialTheme.colorScheme.onSurface
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(20.dp),
+            .padding(16.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.SpaceBetween
     ) {
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
             Text(
-                text = targetWaypoint?.let { "التوجيه إلى: ${it.name}" } ?: "البوصلة البحرية الحية",
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold
+                text = targetWaypoint?.let { "التوجيه إلى: ${it.name}" } ?: "وضع البوصلة الموفّر للبطارية",
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center
             )
             Text(
-                text = targetWaypoint?.category?.labelAr ?: "اختر نقطة من القائمة أو الخريطة للتوجيه المباشر",
-                style = MaterialTheme.typography.bodyMedium
+                text = buildString {
+                    append(targetWaypoint?.category?.labelAr ?: "بوصلة بحرية حية")
+                    append(" · ")
+                    append(if (isUsingGpsCourse) "مدمج مع مسار GPS" else "حساس البوصلة المغناطيسية")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                textAlign = TextAlign.Center
             )
-        }
 
-        // High-contrast rotating directional arrow
-        Canvas(modifier = Modifier.size(240.dp)) {
-            val center = Offset(size.width / 2f, size.height / 2f)
-            drawCircle(
-                color = primaryColor.copy(alpha = 0.25f),
-                radius = size.minDimension / 2f
-            )
-            rotate(degrees = relativeArrowAngle, pivot = center) {
-                val arrow = Path().apply {
-                    moveTo(center.x, center.y - 92f)
-                    lineTo(center.x + 42f, center.y + 62f)
-                    lineTo(center.x, center.y + 28f)
-                    lineTo(center.x - 42f, center.y + 62f)
-                    close()
-                }
-                drawPath(path = arrow, color = accentColor)
+            if (compassReading.needsCalibration) {
+                Text(
+                    text = if (compassReading.hasCompassHardware) {
+                        "تنبيه معايرة: حرّك الهاتف على شكل رقم 8 بعيداً عن المعادن"
+                    } else {
+                        "لا يتوفر حساس بوصلة مغناطيسية — التوجيه يعتمد على GPS أثناء الحركة"
+                    },
+                    color = MaterialTheme.colorScheme.onError,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(10.dp))
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                )
             }
         }
 
+        // High-contrast Compass Dial with cardinal letters and smooth target pointer
+        Box(
+            modifier = Modifier.size(260.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text("ش", fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopCenter))
+            Text("ج", fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.BottomCenter))
+            Text("ق", fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterStart))
+            Text("غ", fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterEnd))
+
+            Canvas(modifier = Modifier.size(216.dp)) {
+                val center = Offset(size.width / 2f, size.height / 2f)
+                val radius = size.minDimension / 2f
+
+                drawCircle(
+                    color = primaryColor.copy(alpha = 0.14f),
+                    radius = radius
+                )
+                drawCircle(
+                    color = onSurfaceColor.copy(alpha = 0.35f),
+                    radius = radius,
+                    style = Stroke(width = 5f)
+                )
+
+                // Rotate dial ring by -boatHeadingDeg so North stays accurate
+                rotate(degrees = -boatHeadingDeg, pivot = center) {
+                    drawLine(
+                        color = Color(0xFFEF4444),
+                        start = Offset(center.x, center.y - radius + 4f),
+                        end = Offset(center.x, center.y - radius + 24f),
+                        strokeWidth = 8f
+                    )
+                }
+
+                // Target directional needle
+                rotate(degrees = relativeArrowAngle, pivot = center) {
+                    val arrow = Path().apply {
+                        moveTo(center.x, center.y - 84f)
+                        lineTo(center.x + 38f, center.y + 56f)
+                        lineTo(center.x, center.y + 24f)
+                        lineTo(center.x - 38f, center.y + 56f)
+                        close()
+                    }
+                    drawPath(path = arrow, color = accentColor)
+                }
+            }
+        }
+
+        // Large Readout Card: Remaining Distance, ETA, Heading
         Card(modifier = Modifier.fillMaxWidth()) {
-            Row(
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Column {
-                    Text("المسافة المتبقية", style = MaterialTheme.typography.labelMedium)
-                    Text(
-                        text = if (targetWaypoint != null) "${"%.2f".format(distanceNm)} ميل بحري" else "—",
-                        fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleLarge
-                    )
-                    if (targetWaypoint != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("المسافة المتبقية", style = MaterialTheme.typography.labelMedium)
                         Text(
-                            text = "(${distanceMeters.toInt()} متر)",
+                            text = distanceDisplay,
                             fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.bodySmall
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text("الوقت التقديري (ETA)", style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            text = etaDisplay,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.headlineSmall
                         )
                     }
                 }
 
-                Column(horizontalAlignment = Alignment.End) {
-                    Text("السرعة والاتجاه", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
                     Text(
-                        text = currentFix?.let { "${"%.1f".format(it.speedKnots)} عقدة" } ?: "0.0 عقدة",
+                        text = "اتجاه القارب: ${boatHeadingDeg.roundToInt()}°",
                         fontFamily = FontFamily.Monospace,
-                        fontWeight = FontWeight.Bold,
-                        style = MaterialTheme.typography.titleLarge
+                        style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
-                        text = "${bearingToTarget.toInt()}°",
+                        text = "الهدف: ${bearingToTarget.roundToInt()}° · السرعة: ${"%.1f".format(currentFix?.speedKnots ?: 0.0)} عقدة",
                         fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodyMedium
                     )
                 }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Button(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    onNavigateToPort()
+                },
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.secondary
+                ),
+                modifier = Modifier
+                    .weight(1f)
+                    .height(54.dp)
+            ) {
+                Text(
+                    text = if (homePortWaypoint != null) "العودة للميناء" else "تحديد الميناء الآن",
+                    fontWeight = FontWeight.Bold
+                )
+            }
+
+            OutlinedButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onSwitchToMap()
+                },
+                modifier = Modifier
+                    .weight(1f)
+                    .height(54.dp)
+            ) {
+                Text("عرض الخريطة", fontWeight = FontWeight.Bold)
             }
         }
     }

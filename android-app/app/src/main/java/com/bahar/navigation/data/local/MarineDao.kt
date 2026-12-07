@@ -12,6 +12,9 @@ interface WaypointDao {
     @Query("SELECT * FROM waypoints ORDER BY createdAtEpochMs DESC")
     fun observeAll(): Flow<List<WaypointEntity>>
 
+    @Query("SELECT * FROM waypoints WHERE category = :category ORDER BY createdAtEpochMs DESC LIMIT 1")
+    suspend fun getLatestByCategory(category: WaypointCategory): WaypointEntity?
+
     @Query("SELECT COUNT(*) FROM waypoints")
     suspend fun getCount(): Int
 
@@ -20,6 +23,24 @@ interface WaypointDao {
 
     @Delete
     suspend fun delete(waypoint: WaypointEntity)
+}
+
+@Dao
+interface MarineZoneDao {
+    @Query("SELECT * FROM marine_zones ORDER BY updatedAtEpochMs DESC")
+    fun observeAll(): Flow<List<MarineZoneEntity>>
+
+    @Query("SELECT COUNT(*) FROM marine_zones")
+    suspend fun getCount(): Int
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAll(zones: List<MarineZoneEntity>)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsert(zone: MarineZoneEntity)
+
+    @Delete
+    suspend fun delete(zone: MarineZoneEntity)
 }
 
 @Dao
@@ -41,4 +62,7 @@ interface TrackDao {
 
     @Query("SELECT * FROM track_points WHERE trackId = :trackId ORDER BY timestampMs ASC")
     fun observePointsForTrack(trackId: Long): Flow<List<TrackPointEntity>>
+
+    @Query("SELECT * FROM track_points ORDER BY timestampMs ASC LIMIT 1200")
+    fun observeAllPoints(): Flow<List<TrackPointEntity>>
 }
