@@ -143,8 +143,7 @@ class MarineEnvironmentRepository(context: Context) {
                     val id = fullName.substringAfterLast('/', "remote_$i")
                     val fields = doc.optJSONObject("fields") ?: continue
 
-                    val name = readFirestoreString(fields, "name")
-                    if (name.isBlank()) continue
+                    val name = readFirestoreString(fields, "name").ifBlank { continue }
                     val rawType = readFirestoreString(fields, "type").lowercase()
                     val zoneType = if (rawType == "danger" || rawType == "danger_reef") {
                         MarineZoneType.DANGER_REEF
