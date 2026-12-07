@@ -4,18 +4,9 @@ on:
   push:
     branches: [ main ]
     paths:
-      - 'android-app/**'
-      - '.github/workflows/build-apk.yml'
+      - "android-app/**"
+      - ".github/workflows/build-apk.yml"
   workflow_dispatch:
-    inputs:
-      version_name:
-        description: 'App Version Name (e.g., 1.3.0)'
-        required: false
-        default: '1.3.0'
-      version_code:
-        description: 'Numeric Version Code'
-        required: false
-        default: '13'
 
 permissions:
   contents: write
@@ -25,99 +16,108 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
 
-      - name: Set up JDK 17
-        uses: actions/setup-java@v5
+      - uses: actions/setup-java@v5
         with:
-          distribution: 'temurin'
-          java-version: '17'
+          distribution: temurin
+          java-version: "17"
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v4
+      - uses: android-actions/setup-android@v4
 
-      - name: Bootstrap Gradle Wrapper if missing
+      - name: Prepare Gradle wrapper
         working-directory: android-app
         run: |
-          if [ ! -f ./gradlew ]; then
+          if [ ! -f gradlew ]; then
             curl -fsSL https://services.gradle.org/distributions/gradle-8.10.2-bin.zip -o /tmp/gradle.zip
             unzip -q /tmp/gradle.zip -d /tmp
             /tmp/gradle-8.10.2/bin/gradle wrapper --gradle-version 8.10.2 --no-daemon
           fi
           chmod +x gradlew
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v6
+      - uses: gradle/actions/setup-gradle@v6
         with:
           gradle-home-cache-cleanup: true
 
-      - name: Prepare Release Keystore
+      - name: Prepare release keystore
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           SECRET_KS_PASS: ${{ secrets.KEYSTORE_PASSWORD }}
           SECRET_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           SECRET_KEY_PASS: ${{ secrets.KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          KEYSTORE_PATH="$GITHUB_WORKSPACE/android-app/release-keystore.jks"
+
           if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android-app/release-keystore.jks
-            echo "KEYSTORE_PASSWORD=$SECRET_KS_PASS" >> $GITHUB_ENV
-            echo "KEY_ALIAS=$SECRET_KEY_ALIAS" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=$SECRET_KEY_PASS" >> $GITHUB_ENV
+            test -n "$SECRET_KS_PASS"
+            test -n "$SECRET_KEY_ALIAS"
+            test -n "$SECRET_KEY_PASS"
+
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$KEYSTORE_PATH"
+            keytool -list \
+              -keystore "$KEYSTORE_PATH" \
+              -storepass "$SECRET_KS_PASS" \
+              -alias "$SECRET_KEY_ALIAS" >/dev/null
+
+            echo "KEYSTORE_PASSWORD=$SECRET_KS_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=$SECRET_KEY_ALIAS" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$SECRET_KEY_PASS" >> "$GITHUB_ENV"
           else
-            echo "Notice: ANDROID_KEYSTORE_BASE64 secret not set; generating build signing keystore."
-            TEMP_PASS="BaharBuildKey$(date +%s)"
+            TEMP_PASS="$(openssl rand -hex 24)"
+
             keytool -genkeypair -v \
-              -keystore android-app/release-keystore.jks \
-              -keyalg RSA -keysize 2048 -validity 10000 \
+              -keystore "$KEYSTORE_PATH" \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
               -alias bahar_release \
-              -storepass "$TEMP_PASS" -keypass "$TEMP_PASS" \
+              -storepass "$TEMP_PASS" \
+              -keypass "$TEMP_PASS" \
               -dname "CN=Bahar Marine, O=Bahar Navigation, C=SA"
-            echo "KEYSTORE_PASSWORD=$TEMP_PASS" >> $GITHUB_ENV
-            echo "KEY_ALIAS=bahar_release" >> $GITHUB_ENV
-            echo "KEY_PASSWORD=$TEMP_PASS" >> $GITHUB_ENV
+
+            echo "KEYSTORE_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
+            echo "KEY_ALIAS=bahar_release" >> "$GITHUB_ENV"
+            echo "KEY_PASSWORD=$TEMP_PASS" >> "$GITHUB_ENV"
           fi
 
-      - name: Build Signed Release APK
+          echo "KEYSTORE_FILE=$KEYSTORE_PATH" >> "$GITHUB_ENV"
+
+      - name: Build release APK
         working-directory: android-app
         env:
-          KEYSTORE_FILE: ${{ github.workspace }}/android-app/release-keystore.jks
           ACTIVATION_SECRET: ${{ secrets.ACTIVATION_SECRET }}
           SUPPORT_WHATSAPP_PHONE: ${{ secrets.SUPPORT_WHATSAPP_PHONE }}
         run: |
-          VERSION_NAME="${{ github.event.inputs.version_name || '1.3.0' }}"
-          VERSION_CODE="${{ github.event.inputs.version_code || '13' }}"
           ./gradlew assembleRelease \
-            -PVERSION_NAME="$VERSION_NAME" \
-            -PVERSION_CODE="$VERSION_CODE" \
+            -PVERSION_NAME="${{ inputs.version_name || '1.3.0' }}" \
+            -PVERSION_CODE="${{ inputs.version_code || '13' }}" \
             --no-daemon
 
-      - name: Verify APK Signature
+      - name: Verify signature and package contents
         run: |
-          APK_PATH="android-app/app/build/outputs/apk/release/app-release.apk"
-          if [ ! -f "$APK_PATH" ]; then
-            echo "Signed APK not found at $APK_PATH" >&2
-            exit 1
-          fi
-          BUILD_TOOLS_DIR=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)
-          "$BUILD_TOOLS_DIR/apksigner" verify --verbose "$APK_PATH"
+          set -euo pipefail
+          APK="android-app/app/build/outputs/apk/release/app-release.apk"
+          test -f "$APK"
 
-      - name: Upload Signed APK Artifact
-        uses: actions/upload-artifact@v7
+          BUILD_TOOLS_DIR="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+
+          "$BUILD_TOOLS_DIR/apksigner" verify \
+            --verbose \
+            --print-certs \
+            "$APK"
+
+          "$BUILD_TOOLS_DIR/aapt" dump badging "$APK" | grep -q "sdkVersion:'24'"
+          unzip -Z1 "$APK" | grep -q '^lib/armeabi-v7a/'
+          unzip -Z1 "$APK" | grep -q '^lib/arm64-v8a/'
+
+      - uses: actions/upload-artifact@v7
         with:
           name: bahar-app-release-apk
           path: android-app/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
           retention-days: 90
 
-      - name: Publish GitHub Release
-        uses: softprops/action-gh-release@v3
-        with:
-          tag_name: v${{ github.event.inputs.version_name || '1.3.0' }}-b${{ github.run_number }}
-          name: Bahar Marine v${{ github.event.inputs.version_name || '1.3.0' }} (#${{ github.run_number }})
-          files: android-app/app/build/outputs/apk/release/app-release.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Clean up temporary keystore
+      - name: Clean up keystore
         if: always()
         run: rm -f android-app/release-keystore.jks
