@@ -144,8 +144,7 @@ class MarineEnvironmentRepository(context: Context) {
                     val fields = doc.optJSONObject("fields") ?: continue
 
                     val name = readFirestoreString(fields, "name")
-if (name.isBlank()) continue
-
+                    if (name.isBlank()) continue
                     val rawType = readFirestoreString(fields, "type").lowercase()
                     val zoneType = if (rawType == "danger" || rawType == "danger_reef") {
                         MarineZoneType.DANGER_REEF
