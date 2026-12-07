@@ -1,0 +1,2 @@
+-keep class com.bahar.navigation.data.local.** { *; }
+-dontwarn org.maplibre.android.**
