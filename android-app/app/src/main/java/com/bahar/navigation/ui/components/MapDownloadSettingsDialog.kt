@@ -129,8 +129,16 @@ fun MapDownloadSettingsDialog(
                         }
 
                         if (autoCacheState.statusLabelAr.isNotBlank()) {
+                            val displayStatus = if (autoCacheState.stage == AutoCacheStage.ERROR &&
+                                !autoCacheState.errorReasonAr.isNullOrBlank() &&
+                                autoCacheState.errorReasonAr != autoCacheState.statusLabelAr
+                            ) {
+                                "${autoCacheState.statusLabelAr}: ${autoCacheState.errorReasonAr}"
+                            } else {
+                                autoCacheState.statusLabelAr
+                            }
                             Text(
-                                text = autoCacheState.statusLabelAr,
+                                text = displayStatus,
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.SemiBold,
                                 color = when (autoCacheState.stage) {

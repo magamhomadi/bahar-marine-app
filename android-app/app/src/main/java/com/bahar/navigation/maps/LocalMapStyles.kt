@@ -88,21 +88,17 @@ object LocalMapStyles {
         return Uri.fromFile(styleFile).toString()
     }
 
-    fun isValidLocalChartFile(file: File?): Boolean {
-        if (file == null || !file.exists() || file.length() < 16L) return false
-        return when (detectChartFormat(file)) {
-            ChartFormat.MBTILES -> isReadableMbtiles(file)
-            ChartFormat.PMTILES -> LocalTileServer.isValidPmtiles(file)
-            ChartFormat.UNKNOWN -> false
-        }
-    }
-
     enum class ChartFormat {
         MBTILES,
         PMTILES,
         UNKNOWN
     }
 
+    /**
+     * Checks only the first 16 bytes (Magic Header) of the copied local file:
+     * - Valid .mbtiles starts with "SQLite format 3"
+     * - Valid .pmtiles starts with "PMTiles"
+     */
     fun detectChartFormat(file: File): ChartFormat {
         if (!file.exists() || file.length() < 16L) return ChartFormat.UNKNOWN
         return runCatching {
@@ -120,16 +116,45 @@ object LocalMapStyles {
         }.getOrDefault(ChartFormat.UNKNOWN)
     }
 
+    fun isValidLocalChartFile(file: File?): Boolean {
+        if (file == null || !file.exists() || file.length() < 16L) return false
+        return when (detectChartFormat(file)) {
+            ChartFormat.MBTILES -> isReadableMbtiles(file)
+            ChartFormat.PMTILES -> LocalTileServer.isValidPmtiles(file)
+            ChartFormat.UNKNOWN -> false
+        }
+    }
+
+    private fun openSqliteSafely(file: File): SQLiteDatabase {
+        return try {
+            SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READONLY or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+            )
+        } catch (readOnlyErr: Exception) {
+            Log.w(TAG, "Read-only SQLite open failed for ${file.name}, retrying read-write: ${readOnlyErr.message}")
+            SQLiteDatabase.openDatabase(
+                file.absolutePath,
+                null,
+                SQLiteDatabase.OPEN_READWRITE or SQLiteDatabase.NO_LOCALIZED_COLLATORS
+            )
+        }
+    }
+
     private fun isReadableMbtiles(file: File): Boolean {
         return runCatching {
-            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
+            openSqliteSafely(file).use { db ->
+                // Support both standard `tiles` table AND deduplicated `tiles` VIEW (e.g. Tippecanoe/TileMill)
                 db.rawQuery(
-                    "SELECT name FROM sqlite_master WHERE type='table' AND name='tiles'",
+                    "SELECT name FROM sqlite_master WHERE type IN ('table', 'view') AND name IN ('tiles', 'map', 'images') LIMIT 1",
                     null
                 ).use { cursor ->
                     cursor.moveToFirst()
                 }
             }
+        }.onFailure { err ->
+            Log.e(TAG, "Failed opening MBTiles SQLite file ${file.name}: ${err.message}", err)
         }.getOrDefault(false)
     }
 
@@ -147,38 +172,41 @@ object LocalMapStyles {
         var centerLon: Double? = null
         var centerZoom: Double? = null
         val vectorLayers = mutableListOf<String>()
+        var sniffedIsRaster: Boolean? = null
 
         runCatching {
-            SQLiteDatabase.openDatabase(file.absolutePath, null, SQLiteDatabase.OPEN_READONLY).use { db ->
-                db.rawQuery("SELECT name, value FROM metadata", null).use { cursor ->
-                    while (cursor.moveToNext()) {
-                        val key = cursor.getString(0)?.lowercase() ?: continue
-                        val value = cursor.getString(1) ?: continue
-                        when (key) {
-                            "format" -> format = value.lowercase().trim()
-                            "center" -> {
-                                val parts = value.split(",").mapNotNull { it.trim().toDoubleOrNull() }
-                                if (parts.size >= 2) {
-                                    centerLon = parts[0]
-                                    centerLat = parts[1]
-                                    if (parts.size >= 3) centerZoom = parts[2]
+            openSqliteSafely(file).use { db ->
+                runCatching {
+                    db.rawQuery("SELECT name, value FROM metadata", null).use { cursor ->
+                        while (cursor.moveToNext()) {
+                            val key = cursor.getString(0)?.lowercase() ?: continue
+                            val value = cursor.getString(1) ?: continue
+                            when (key) {
+                                "format" -> format = value.lowercase().trim()
+                                "center" -> {
+                                    val parts = value.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+                                    if (parts.size >= 2) {
+                                        centerLon = parts[0]
+                                        centerLat = parts[1]
+                                        if (parts.size >= 3) centerZoom = parts[2]
+                                    }
                                 }
-                            }
-                            "bounds" -> if (centerLat == null || centerLon == null) {
-                                val b = value.split(",").mapNotNull { it.trim().toDoubleOrNull() }
-                                if (b.size == 4) {
-                                    centerLon = (b[0] + b[2]) / 2.0
-                                    centerLat = (b[1] + b[3]) / 2.0
+                                "bounds" -> if (centerLat == null || centerLon == null) {
+                                    val b = value.split(",").mapNotNull { it.trim().toDoubleOrNull() }
+                                    if (b.size == 4) {
+                                        centerLon = (b[0] + b[2]) / 2.0
+                                        centerLat = (b[1] + b[3]) / 2.0
+                                    }
                                 }
-                            }
-                            "json" -> {
-                                runCatching {
-                                    val obj = JSONObject(value)
-                                    val arr = obj.optJSONArray("vector_layers")
-                                    if (arr != null) {
-                                        for (i in 0 until arr.length()) {
-                                            val id = arr.optJSONObject(i)?.optString("id")
-                                            if (!id.isNullOrBlank()) vectorLayers.add(id)
+                                "json" -> {
+                                    runCatching {
+                                        val obj = JSONObject(value)
+                                        val arr = obj.optJSONArray("vector_layers")
+                                        if (arr != null) {
+                                            for (i in 0 until arr.length()) {
+                                                val id = arr.optJSONObject(i)?.optString("id")
+                                                if (!id.isNullOrBlank()) vectorLayers.add(id)
+                                            }
                                         }
                                     }
                                 }
@@ -186,15 +214,60 @@ object LocalMapStyles {
                         }
                     }
                 }
+
+                // If `metadata` omitted `format`, sniff the first tile blob directly
+                if (format.isBlank()) {
+                    runCatching {
+                        db.rawQuery("SELECT tile_data FROM tiles LIMIT 1", null).use { cursor ->
+                            if (cursor.moveToFirst()) {
+                                val blob = cursor.getBlob(0)
+                                if (blob != null && blob.size >= 4) {
+                                    val isPng = blob[0] == 0x89.toByte() && blob[1] == 0x50.toByte() && blob[2] == 0x4E.toByte() && blob[3] == 0x47.toByte()
+                                    val isJpg = blob[0] == 0xFF.toByte() && blob[1] == 0xD8.toByte() && blob[2] == 0xFF.toByte()
+                                    val isWebp = blob.size >= 12 &&
+                                        blob[0] == 'R'.code.toByte() && blob[1] == 'I'.code.toByte() &&
+                                        blob[2] == 'F'.code.toByte() && blob[3] == 'F'.code.toByte()
+                                    sniffedIsRaster = (isPng || isJpg || isWebp)
+                                }
+                            }
+                        }
+                    }
+                }
             }
         }
+
+        val isVector = when {
+            format == "pbf" || format == "mvt" -> true
+            format in setOf("png", "jpg", "jpeg", "webp") -> false
+            sniffedIsRaster != null -> !sniffedIsRaster!!
+            else -> false
+        }
+
         return MbtilesMeta(
-            isVectorPbf = (format == "pbf"),
+            isVectorPbf = isVector,
             centerLat = centerLat,
             centerLon = centerLon,
             centerZoom = centerZoom,
             vectorLayerIds = vectorLayers
         )
+    }
+
+    fun getChartCenter(file: File): Triple<Double, Double, Double>? {
+        return when (detectChartFormat(file)) {
+            ChartFormat.MBTILES -> {
+                val meta = inspectMbtiles(file)
+                val lat = meta.centerLat ?: return null
+                val lon = meta.centerLon ?: return null
+                if (lat == 0.0 && lon == 0.0) return null
+                Triple(lat, lon, (meta.centerZoom ?: 10.0).coerceIn(3.0, 15.0))
+            }
+            ChartFormat.PMTILES -> {
+                val info = LocalTileServer.registerPmtiles(file) ?: return null
+                if (info.centerLat == 0.0 && info.centerLon == 0.0) return null
+                Triple(info.centerLat, info.centerLon, info.centerZoom.coerceIn(3.0, 15.0))
+            }
+            ChartFormat.UNKNOWN -> null
+        }
     }
 
     fun buildLocalChartStyleJson(chartFile: File, isNightAmoled: Boolean): String {
@@ -279,12 +352,13 @@ object LocalMapStyles {
         val waterColor = if (isNightAmoled) "#061D38" else "#A9D5F2"
         val roadColor = if (isNightAmoled) "#334E68" else "#D6C5B3"
         val boundaryColor = if (isNightAmoled) "#486581" else "#9FB3C8"
-        val labelColor = if (isNightAmoled) "#E2E8F0" else "#1E293B"
+        val buildingColor = if (isNightAmoled) "#1B2E44" else "#DDD4C6"
+        val pointColor = if (isNightAmoled) "#38BDF8" else "#0284C7"
 
         val candidateLayers = if (vectorLayerIds.isNotEmpty()) {
             vectorLayerIds
         } else {
-            listOf("earth", "land", "landcover", "landuse", "water", "waterway", "roads", "transportation", "boundaries", "boundary", "places", "place")
+            listOf("earth", "land", "landcover", "landuse", "water", "waterway", "ocean", "roads", "transportation", "boundaries", "boundary", "buildings", "places", "place")
         }
 
         val layersJson = JSONArray()
@@ -307,7 +381,7 @@ object LocalMapStyles {
         for (srcLayer in candidateLayers) {
             val lower = srcLayer.lowercase()
             when {
-                lower.contains("earth") || lower == "land" || lower.contains("landcover") || lower.contains("landuse") || lower.contains("park") -> {
+                lower.contains("earth") || lower == "land" || lower.contains("landcover") || lower.contains("landuse") || lower.contains("park") || lower.contains("natural") -> {
                     addUniqueLayer(
                         JSONObject().apply {
                             put("id", "vec_fill_$srcLayer")
@@ -318,7 +392,7 @@ object LocalMapStyles {
                         }
                     )
                 }
-                lower.contains("water") -> {
+                lower.contains("water") || lower.contains("ocean") || lower.contains("sea") || lower.contains("depth") || lower.contains("bathymetry") -> {
                     addUniqueLayer(
                         JSONObject().apply {
                             put("id", "vec_water_$srcLayer")
@@ -329,7 +403,18 @@ object LocalMapStyles {
                         }
                     )
                 }
-                lower.contains("road") || lower.contains("transport") || lower.contains("ferry") -> {
+                lower.contains("build") -> {
+                    addUniqueLayer(
+                        JSONObject().apply {
+                            put("id", "vec_bld_$srcLayer")
+                            put("type", "fill")
+                            put("source", sourceId)
+                            put("source-layer", srcLayer)
+                            put("paint", JSONObject().put("fill-color", buildingColor))
+                        }
+                    )
+                }
+                lower.contains("road") || lower.contains("transport") || lower.contains("ferry") || lower.contains("rail") -> {
                     addUniqueLayer(
                         JSONObject().apply {
                             put("id", "vec_line_$srcLayer")
@@ -345,7 +430,7 @@ object LocalMapStyles {
                         }
                     )
                 }
-                lower.contains("bound") || lower.contains("coast") -> {
+                lower.contains("bound") || lower.contains("coast") || lower.contains("contour") -> {
                     addUniqueLayer(
                         JSONObject().apply {
                             put("id", "vec_bound_$srcLayer")
@@ -361,28 +446,37 @@ object LocalMapStyles {
                         }
                     )
                 }
-                lower.contains("place") || lower.contains("poi") || lower.contains("physical_point") -> {
+                lower.contains("place") || lower.contains("poi") || lower.contains("physical_point") || lower.contains("seamark") || lower.contains("beacon") -> {
+                    // Render as circle offline (no remote glyphs PBF dependency)
                     addUniqueLayer(
                         JSONObject().apply {
-                            put("id", "vec_label_$srcLayer")
-                            put("type", "symbol")
+                            put("id", "vec_point_$srcLayer")
+                            put("type", "circle")
                             put("source", sourceId)
                             put("source-layer", srcLayer)
                             put(
-                                "layout",
+                                "paint",
                                 JSONObject()
-                                    .put(
-                                        "text-field",
-                                        JSONArray().put("coalesce").put(JSONArray().put("get").put("name:ar")).put(JSONArray().put("get").put("name"))
-                                    )
-                                    .put("text-size", 12)
+                                    .put("circle-color", pointColor)
+                                    .put("circle-radius", 3.5)
+                                    .put("circle-stroke-color", bgColor)
+                                    .put("circle-stroke-width", 1.0)
                             )
+                        }
+                    )
+                }
+                else -> {
+                    addUniqueLayer(
+                        JSONObject().apply {
+                            put("id", "vec_generic_line_$srcLayer")
+                            put("type", "line")
+                            put("source", sourceId)
+                            put("source-layer", srcLayer)
                             put(
                                 "paint",
                                 JSONObject()
-                                    .put("text-color", labelColor)
-                                    .put("text-halo-color", bgColor)
-                                    .put("text-halo-width", 1.2)
+                                    .put("line-color", boundaryColor)
+                                    .put("line-width", 1.0)
                             )
                         }
                     )

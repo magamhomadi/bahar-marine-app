@@ -337,7 +337,7 @@ object LocalTileServer {
     fun isValidPmtiles(file: File): Boolean {
         if (!file.exists() || file.length() < PMTILES_HEADER_SIZE) return false
         return runCatching {
-            val header = ByteArray(8)
+            val header = ByteArray(16)
             RandomAccessFile(file, "r").use { it.readFully(header) }
             val magic = String(header, 0, 7, Charsets.US_ASCII)
             val version = header[7].toInt() and 0xFF
@@ -350,8 +350,18 @@ object LocalTileServer {
         val port = ensureServerStarted()
         if (port <= 0) return null
 
-        val archiveKey = "${file.absolutePath.hashCode().toUInt()}_${file.length()}"
+        val archiveKey = "${file.absolutePath.hashCode().toUInt()}_${file.length()}_${file.lastModified()}"
         val reader = readers[archiveKey] ?: runCatching {
+            // Close stale readers pointing to the same file path if the file was overwritten
+            val pathPrefix = "${file.absolutePath.hashCode().toUInt()}_"
+            readers.entries.removeIf { (k, oldReader) ->
+                if (k.startsWith(pathPrefix) && k != archiveKey) {
+                    oldReader.close()
+                    true
+                } else {
+                    false
+                }
+            }
             val created = PmtilesReader(file)
             val existing = readers.putIfAbsent(archiveKey, created)
             if (existing != null) {
@@ -420,10 +430,12 @@ object LocalTileServer {
                 }
 
                 val parts = requestLine.split(" ")
-                if (parts.size < 2 || parts[0].uppercase() != "GET") {
+                val method = parts.getOrNull(0)?.uppercase() ?: ""
+                if (parts.size < 2 || (method != "GET" && method != "HEAD")) {
                     writeResponse(s, 405, "text/plain", ByteArray(0))
                     return
                 }
+                val isHead = (method == "HEAD")
 
                 val rawPath = parts[1].substringBefore('?')
                 val segments = rawPath.trim('/').split('/')
@@ -443,7 +455,7 @@ object LocalTileServer {
                 if (segments.size == 3 && segments[2] == "tilejson.json") {
                     val baseUrl = "http://127.0.0.1:$boundPort/pmtiles/$key"
                     val jsonBytes = reader.buildTileJson(baseUrl).toByteArray(Charsets.UTF_8)
-                    writeResponse(s, 200, "application/json; charset=utf-8", jsonBytes)
+                    writeResponse(s, 200, "application/json; charset=utf-8", if (isHead) ByteArray(0) else jsonBytes, jsonBytes.size)
                     return
                 }
 
@@ -459,7 +471,7 @@ object LocalTileServer {
                     if (tileBytes == null) {
                         writeResponse(s, 404, "text/plain", ByteArray(0))
                     } else {
-                        writeResponse(s, 200, reader.contentType(), tileBytes)
+                        writeResponse(s, 200, reader.contentType(), if (isHead) ByteArray(0) else tileBytes, tileBytes.size)
                     }
                     return
                 }
@@ -482,7 +494,13 @@ object LocalTileServer {
         return sb.toString()
     }
 
-    private fun writeResponse(socket: Socket, statusCode: Int, contentType: String, body: ByteArray) {
+    private fun writeResponse(
+        socket: Socket,
+        statusCode: Int,
+        contentType: String,
+        body: ByteArray,
+        contentLength: Int = body.size
+    ) {
         val statusText = when (statusCode) {
             200 -> "OK"
             400 -> "Bad Request"
@@ -493,7 +511,7 @@ object LocalTileServer {
         val headers = buildString {
             append("HTTP/1.1 ").append(statusCode).append(' ').append(statusText).append("\r\n")
             append("Content-Type: ").append(contentType).append("\r\n")
-            append("Content-Length: ").append(body.size).append("\r\n")
+            append("Content-Length: ").append(contentLength).append("\r\n")
             append("Cache-Control: no-store\r\n")
             append("Connection: close\r\n\r\n")
         }.toByteArray(Charsets.US_ASCII)

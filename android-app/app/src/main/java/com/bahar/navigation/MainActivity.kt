@@ -214,6 +214,7 @@ private fun BaharRootApp(
     val trackPoints by db.trackDao().observeAllPoints().collectAsState(initial = emptyList())
     val weatherCache by environmentRepo.weatherCache.collectAsState()
     val activeChartName by offlineMapManager.activeChartFileName.collectAsState()
+    val activeChartRevision by offlineMapManager.chartRevision.collectAsState()
     val autoCacheState by autoCacheManager.state.collectAsState()
 
     val (initialAnchorLat, initialAnchorLon) = remember {
@@ -237,7 +238,7 @@ private fun BaharRootApp(
     }
     val nearbyState by nearbyManager.uiState.collectAsState()
 
-    val activeChartFile = remember(activeChartName) {
+    val activeChartFile = remember(activeChartName, activeChartRevision) {
         offlineMapManager.resolveActiveChartFile()
     }
     val homePortWaypoint = remember(waypoints) {

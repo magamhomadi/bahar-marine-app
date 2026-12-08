@@ -51,6 +51,7 @@ fun OfflineMapsScreen(
     val regions by offlineMapManager.regions.collectAsState()
     val activeChart by offlineMapManager.activeChartFileName.collectAsState()
     val importError by offlineMapManager.importErrorMessage.collectAsState()
+    val isImporting by offlineMapManager.isImporting.collectAsState()
     val autoCacheState by autoCacheManager.state.collectAsState()
     val haptic = LocalHapticFeedback.current
 
@@ -113,7 +114,7 @@ fun OfflineMapsScreen(
                     }
 
                     Text(
-                        text = "تحفظ خريطة OpenStreetMap (السواحل والمدن بالعربية) مع طبقة OpenSeaMap البحرية لنطاق 35 كم حول موقعك للعمل بدون إنترنت.",
+                        text = "تحفظ خريطة السواحل والمدن (OpenFreeMap) لنطاق 35 كم حول موقعك (مستويات 8–13، حتى 1500 بلاطة) للعمل بدون إنترنت.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -135,7 +136,7 @@ fun OfflineMapsScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
                         Text(
-                            text = autoCacheState.statusLabelAr.ifBlank { "جارٍ حفظ خريطة المنطقة..." },
+                            text = autoCacheState.statusLabelAr.ifBlank { "جارٍ حفظ خريطة الساحل..." },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                             fontWeight = FontWeight.SemiBold
@@ -154,8 +155,16 @@ fun OfflineMapsScreen(
                             fontWeight = FontWeight.SemiBold
                         )
                     } else if (autoCacheState.stage == AutoCacheStage.ERROR) {
+                        val errorText = buildString {
+                            if (autoCacheState.statusLabelAr.isNotBlank()) append(autoCacheState.statusLabelAr)
+                            val reason = autoCacheState.errorReasonAr
+                            if (!reason.isNullOrBlank() && reason != autoCacheState.statusLabelAr) {
+                                if (isNotEmpty()) append(": ")
+                                append(reason)
+                            }
+                        }
                         Text(
-                            text = autoCacheState.errorReasonAr ?: autoCacheState.statusLabelAr,
+                            text = errorText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.error,
                             fontWeight = FontWeight.SemiBold
@@ -181,9 +190,9 @@ fun OfflineMapsScreen(
                     ) {
                         Text(
                             text = if (autoCacheState.stage == AutoCacheStage.CACHING) {
-                                "جارٍ تحديث خريطة المنطقة (${autoCacheState.progressPercent}%)..."
+                                "جارٍ حفظ خريطة الساحل (${autoCacheState.progressPercent}%)..."
                             } else {
-                                "تحديث خريطة منطقتي الآن (أوفلاين)"
+                                "حفظ خريطة الساحل الآن (أوفلاين)"
                             },
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
@@ -191,7 +200,23 @@ fun OfflineMapsScreen(
                         )
                     }
 
-                    if (autoCacheState.stage == AutoCacheStage.READY) {
+                    if (autoCacheState.stage == AutoCacheStage.CACHING) {
+                        OutlinedButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                autoCacheManager.cancelActiveDownload()
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp)
+                        ) {
+                            Text("إيقاف التحميل", fontWeight = FontWeight.SemiBold)
+                        }
+                    } else if (autoCacheState.stage == AutoCacheStage.READY) {
                         OutlinedButton(
                             onClick = {
                                 offlineMapManager.setActiveChart(null)
@@ -233,6 +258,7 @@ fun OfflineMapsScreen(
                     )
 
                     OutlinedButton(
+                        enabled = !isImporting,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             offlineMapManager.clearImportError()
@@ -244,11 +270,19 @@ fun OfflineMapsScreen(
                             .defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(
-                            text = "استيراد ملف خريطة من الهاتف (.mbtiles / .pmtiles)",
+                            text = if (isImporting) {
+                                "جارٍ نسخ وفحص ملف الخريطة..."
+                            } else {
+                                "استيراد ملف خريطة من الهاتف (.mbtiles / .pmtiles)"
+                            },
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
                             textAlign = TextAlign.Center
                         )
+                    }
+
+                    if (isImporting) {
+                        LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                     }
 
                     importError?.let { err ->

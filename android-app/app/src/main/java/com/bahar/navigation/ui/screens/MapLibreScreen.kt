@@ -164,7 +164,11 @@ fun MapLibreScreen(
     var mapLoadPhase by remember { mutableStateOf(MapLoadPhase.LOADING) }
     var mapErrorDetail by remember { mutableStateOf<String?>(null) }
 
-    val validActiveChartFile = remember(activeChartFile?.absolutePath, activeChartFile?.length()) {
+    val validActiveChartFile = remember(
+        activeChartFile?.absolutePath,
+        activeChartFile?.length(),
+        activeChartFile?.lastModified()
+    ) {
         activeChartFile?.takeIf { LocalMapStyles.isValidLocalChartFile(it) }
     }
 
@@ -310,22 +314,28 @@ fun MapLibreScreen(
         autoCacheManager.ensureCoastalRegionCached(fix.latitude, fix.longitude, isNightAmoled)
     }
 
-    val styleSignature = remember(validActiveChartFile?.absolutePath, isNightAmoled, styleAttemptNonce) {
+    val styleSignature = remember(
+        validActiveChartFile?.absolutePath,
+        validActiveChartFile?.length(),
+        validActiveChartFile?.lastModified(),
+        isNightAmoled,
+        styleAttemptNonce
+    ) {
         val mode = if (isNightAmoled) "night" else "day"
         if (validActiveChartFile != null) {
-            "chart:${validActiveChartFile.absolutePath}:${validActiveChartFile.length()}:$mode:$styleAttemptNonce"
+            "chart:${validActiveChartFile.absolutePath}:${validActiveChartFile.length()}:${validActiveChartFile.lastModified()}:$mode:$styleAttemptNonce"
         } else {
-            "local_osm_seamark:$mode:$styleAttemptNonce"
+            "openfreemap_liberty:$mode:$styleAttemptNonce"
         }
     }
 
     fun buildTargetStyleBuilder(): Style.Builder {
-        val json = if (validActiveChartFile != null) {
-            LocalMapStyles.buildLocalChartStyleJson(validActiveChartFile, isNightAmoled)
+        return if (validActiveChartFile != null) {
+            val json = LocalMapStyles.buildLocalChartStyleJson(validActiveChartFile, isNightAmoled)
+            Style.Builder().fromJson(json)
         } else {
-            LocalMapStyles.buildOsmSeamarkStyleJson(isNightAmoled)
+            Style.Builder().fromUri(AutoOfflineCoastalCacheManager.OPENFREEMAP_LIBERTY_STYLE_URL)
         }
-        return Style.Builder().fromJson(json)
     }
 
     fun applyStyleNow(map: MapLibreMap) {
@@ -461,18 +471,19 @@ fun MapLibreScreen(
                             }
                         }
 
-                        // Immediately anchor camera to last saved GPS or Hodeidah coast (14.7979, 42.9540), never (0.0, 0.0)
-                        val startLat = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude
-                            ?: safeAnchorLat
-                        val startLon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
-                            ?: safeAnchorLon
+                        // Immediately anchor camera to last saved GPS, imported chart center, or Hodeidah coast, never (0.0, 0.0)
+                        val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+                        val chartCenter = validActiveChartFile?.let { LocalMapStyles.getChartCenter(it) }
+                        val startLat = validFix?.latitude ?: chartCenter?.first ?: safeAnchorLat
+                        val startLon = validFix?.longitude ?: chartCenter?.second ?: safeAnchorLon
+                        val startZoom = if (validFix == null && chartCenter != null) chartCenter.third else COASTAL_DEFAULT_ZOOM
                         map.moveCamera(
                             CameraUpdateFactory.newLatLngZoom(
                                 LatLng(startLat, startLon),
-                                COASTAL_DEFAULT_ZOOM
+                                startZoom
                             )
                         )
-                        if (currentFix != null && (currentFix.latitude != 0.0 || currentFix.longitude != 0.0)) {
+                        if (validFix != null) {
                             hasCenteredOnRealGps = true
                         }
                         applyStyleNow(map)

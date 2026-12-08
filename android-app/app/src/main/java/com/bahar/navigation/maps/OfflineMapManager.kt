@@ -52,7 +52,8 @@ data class CoastalChartRegion(
 class OfflineMapManager(context: Context) {
 
     private val appContext = context.applicationContext
-    private val chartsDir = File(appContext.filesDir, "charts").apply { if (!exists()) mkdirs() }
+    private val mapsDir = File(appContext.filesDir, "maps").apply { if (!exists()) mkdirs() }
+    private val legacyChartsDir = File(appContext.filesDir, "charts").apply { if (!exists()) mkdirs() }
     private val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = mutableMapOf<String, Job>()
@@ -63,11 +64,17 @@ class OfflineMapManager(context: Context) {
     private val _activeChartFileName = MutableStateFlow(prefs.getString(KEY_ACTIVE_CHART, null))
     val activeChartFileName: StateFlow<String?> = _activeChartFileName.asStateFlow()
 
+    private val _chartRevision = MutableStateFlow(0)
+    val chartRevision: StateFlow<Int> = _chartRevision.asStateFlow()
+
     private val _savedCustomMapUrl = MutableStateFlow(prefs.getString(KEY_SAVED_CUSTOM_URL, "") ?: "")
     val savedCustomMapUrl: StateFlow<String> = _savedCustomMapUrl.asStateFlow()
 
     private val _importErrorMessage = MutableStateFlow<String?>(null)
     val importErrorMessage: StateFlow<String?> = _importErrorMessage.asStateFlow()
+
+    private val _isImporting = MutableStateFlow(false)
+    val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
 
     fun clearImportError() {
         _importErrorMessage.value = null
@@ -109,17 +116,19 @@ class OfflineMapManager(context: Context) {
     }
 
     private fun loadLocalChartsOnly(): List<CoastalChartRegion> {
-        val files = chartsDir.listFiles() ?: emptyArray()
+        val allFiles = ((mapsDir.listFiles() ?: emptyArray()) + (legacyChartsDir.listFiles() ?: emptyArray()))
+            .distinctBy { it.name }
+            .sortedByDescending { it.lastModified() }
+
         val entries = mutableListOf<CoastalChartRegion>()
         val savedUrl = prefs.getString(KEY_SAVED_CUSTOM_URL, "") ?: ""
 
-        for (file in files.sortedByDescending { it.lastModified() }) {
-            if (!file.isFile || file.name.endsWith(".part") || file.length() <= 0L) continue
+        for (file in allFiles) {
+            if (!file.isFile || file.name.endsWith(".part") || file.name.endsWith(".tmp") || file.length() <= 0L) continue
             val isMbtiles = file.name.endsWith(".mbtiles", ignoreCase = true)
             val isPmtiles = file.name.endsWith(".pmtiles", ignoreCase = true)
             if (!isMbtiles && !isPmtiles) continue
             if (!LocalMapStyles.isValidLocalChartFile(file)) {
-                file.delete()
                 continue
             }
 
@@ -165,8 +174,9 @@ class OfflineMapManager(context: Context) {
 
         activeJobs[regionId]?.cancel()
         val job = scope.launch {
-            val partFile = File(chartsDir, "${current.fileName}.part")
-            val finalFile = File(chartsDir, current.fileName)
+            if (!mapsDir.exists()) mapsDir.mkdirs()
+            val partFile = File(mapsDir, "${current.fileName}.part")
+            val finalFile = File(mapsDir, current.fileName)
             var existingBytes = if (partFile.exists()) partFile.length() else 0L
 
             updateRegion(regionId) {
@@ -224,11 +234,15 @@ class OfflineMapManager(context: Context) {
                                 }
                             }
                         }
+                        output.fd.sync()
                     }
                 }
 
                 if (finalFile.exists()) finalFile.delete()
-                partFile.renameTo(finalFile)
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
                 if (!LocalMapStyles.isValidLocalChartFile(finalFile)) {
                     finalFile.delete()
                     throw IllegalStateException("الملف المحمّل ليس ملف MBTiles أو PMTiles صالحاً")
@@ -274,8 +288,10 @@ class OfflineMapManager(context: Context) {
         activeJobs[regionId]?.cancel()
         activeJobs.remove(regionId)
         val region = _regions.value.firstOrNull { it.id == regionId } ?: return
-        File(chartsDir, region.fileName).delete()
-        File(chartsDir, "${region.fileName}.part").delete()
+        File(mapsDir, region.fileName).delete()
+        File(mapsDir, "${region.fileName}.part").delete()
+        File(legacyChartsDir, region.fileName).delete()
+        File(legacyChartsDir, "${region.fileName}.part").delete()
         prefs.edit().remove("$KEY_DISPLAY_NAME_PREFIX${region.fileName}").apply()
         if (_activeChartFileName.value == region.fileName) {
             setActiveChart(null)
@@ -283,50 +299,72 @@ class OfflineMapManager(context: Context) {
         _regions.update { list -> list.filterNot { it.id == regionId } }
     }
 
+    /**
+     * Imports a `.mbtiles` or `.pmtiles` document selected via ActivityResultContracts.OpenDocument.
+     * Never reads `uri.path` directly: copies content via `contentResolver.openInputStream(uri)`
+     * to `File(context.filesDir, "maps/imported_map.mbtiles")` (or `.pmtiles`), then inspects the
+     * first 16 bytes (Magic Header: `"SQLite format 3"` or `"PMTiles"`) before validating.
+     */
     fun importLocalChartFromUri(uri: Uri, onImportedSuccess: () -> Unit = {}) {
         _importErrorMessage.value = null
+        _isImporting.value = true
+
         scope.launch {
+            if (!mapsDir.exists()) mapsDir.mkdirs()
             val resolvedName = resolveRealDisplayName(uri)
-            val tempFile = File(chartsDir, "import_tmp_${System.currentTimeMillis()}.tmp")
+            val initialExt = when {
+                resolvedName.endsWith(".mbtiles", ignoreCase = true) -> "mbtiles"
+                resolvedName.endsWith(".pmtiles", ignoreCase = true) -> "pmtiles"
+                else -> "tmp"
+            }
+            val copiedFile = File(mapsDir, "imported_map.$initialExt")
 
             val result = runCatching {
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(tempFile).use { output ->
+                    FileOutputStream(copiedFile, false).use { output ->
                         input.copyTo(output, bufferSize = 32 * 1024)
+                        output.flush()
+                        runCatching { output.fd.sync() }
                     }
-                } ?: error("تعذر قراءة الملف المختار من الهاتف")
+                } ?: error("تعذر فتح الملف المختار عبر مزوّد التخزين")
 
-                val detectedFormat = LocalMapStyles.detectChartFormat(tempFile)
+                if (!copiedFile.exists() || copiedFile.length() < 16L) {
+                    error("الملف المختار فارغ أو غير مكتمل (${copiedFile.length()} بايت)")
+                }
+
+                // Check the first 16 bytes (Magic Header) before judging corruption
+                val detectedFormat = LocalMapStyles.detectChartFormat(copiedFile)
                 val ext = when (detectedFormat) {
                     LocalMapStyles.ChartFormat.MBTILES -> "mbtiles"
                     LocalMapStyles.ChartFormat.PMTILES -> "pmtiles"
                     LocalMapStyles.ChartFormat.UNKNOWN -> error(
-                        "صيغة الملف غير مدعومة. يرجى اختيار ملف خريطة صالح بصيغة .mbtiles أو .pmtiles"
+                        "صيغة الملف غير مدعومة. يجب أن يكون ملفاً صالحاً بصيغة .mbtiles (SQLite format 3) أو .pmtiles (PMTiles)"
                     )
                 }
 
-                if (!LocalMapStyles.isValidLocalChartFile(tempFile)) {
+                val destFile = File(mapsDir, "imported_map.$ext")
+                if (copiedFile.absolutePath != destFile.absolutePath) {
+                    if (destFile.exists()) destFile.delete()
+                    if (!copiedFile.renameTo(destFile)) {
+                        copiedFile.copyTo(destFile, overwrite = true)
+                        copiedFile.delete()
+                    }
+                }
+
+                if (!LocalMapStyles.isValidLocalChartFile(destFile)) {
                     error("تعذر فتح ملف الخريطة؛ قد يكون الملف تالفاً أو غير مكتمل")
                 }
 
                 val displayTitle = ensureCleanDisplayTitle(resolvedName, ext)
-                val safeDiskName = sanitizeDiskFileName(displayTitle, ext)
-                val destFile = File(chartsDir, safeDiskName)
-                if (destFile.exists()) destFile.delete()
-                if (!tempFile.renameTo(destFile)) {
-                    tempFile.copyTo(destFile, overwrite = true)
-                    tempFile.delete()
-                }
-
-                prefs.edit().putString("$KEY_DISPLAY_NAME_PREFIX$safeDiskName", displayTitle).apply()
-                setActiveChart(safeDiskName)
+                prefs.edit().putString("$KEY_DISPLAY_NAME_PREFIX${destFile.name}", displayTitle).apply()
+                setActiveChart(destFile.name)
 
                 val formatLabel = if (ext == "mbtiles") "MBTiles" else "PMTiles"
                 val importedEntry = CoastalChartRegion(
-                    id = "local_${safeDiskName.hashCode()}",
+                    id = "local_${destFile.name.hashCode()}",
                     titleAr = displayTitle,
                     subtitleAr = "ملف خريطة محلي ($formatLabel) · مستورد من الهاتف",
-                    fileName = safeDiskName,
+                    fileName = destFile.name,
                     estimatedSizeMb = (destFile.length() / (1024f * 1024f)).coerceAtLeast(0.01f),
                     defaultUrl = "",
                     status = ChartDownloadStatus.DOWNLOADED,
@@ -334,12 +372,13 @@ class OfflineMapManager(context: Context) {
                     totalBytes = destFile.length()
                 )
                 _regions.update { existing ->
-                    listOf(importedEntry) + existing.filterNot { it.fileName == safeDiskName }
+                    listOf(importedEntry) + existing.filterNot { it.fileName == destFile.name }
                 }
             }
 
+            _isImporting.value = false
             result.onFailure { err ->
-                tempFile.delete()
+                copiedFile.delete()
                 _importErrorMessage.value = err.localizedMessage ?: "تعذر استيراد ملف الخريطة"
             }.onSuccess {
                 withContext(Dispatchers.Main) {
@@ -369,12 +408,7 @@ class OfflineMapManager(context: Context) {
                 }
             }
         }
-        val segment = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
-        return if (segment.isNotBlank() && !isSystemDocumentId(segment)) {
-            segment
-        } else {
-            ""
-        }
+        return ""
     }
 
     private fun isSystemDocumentId(name: String): Boolean {
@@ -397,19 +431,10 @@ class OfflineMapManager(context: Context) {
             .removeSuffix(".PMTILES")
             .trim()
         return if (base.isBlank() || base.all { it.isDigit() }) {
-            "خريطة_ساحلية.$ext"
+            "imported_map.$ext"
         } else {
             "$base.$ext"
         }
-    }
-
-    private fun sanitizeDiskFileName(displayTitle: String, ext: String): String {
-        val base = displayTitle
-            .substringBeforeLast('.')
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-            .trim('_')
-        val prefix = if (base.isNotBlank()) base.take(40) else "chart"
-        return "${prefix}_${(displayTitle.hashCode().toUInt())}.$ext"
     }
 
     private fun cleanDisplayName(fileName: String): String {
@@ -419,13 +444,17 @@ class OfflineMapManager(context: Context) {
     fun setActiveChart(fileName: String?) {
         prefs.edit().putString(KEY_ACTIVE_CHART, fileName).apply()
         _activeChartFileName.value = fileName
+        _chartRevision.update { it + 1 }
     }
 
     fun resolveActiveChartFile(): File? {
         val preferred = _activeChartFileName.value
         if (preferred.isNullOrBlank()) return null
-        val f = File(chartsDir, preferred)
-        return if (LocalMapStyles.isValidLocalChartFile(f)) f else null
+        val inMaps = File(mapsDir, preferred)
+        if (LocalMapStyles.isValidLocalChartFile(inMaps)) return inMaps
+        val inLegacy = File(legacyChartsDir, preferred)
+        if (LocalMapStyles.isValidLocalChartFile(inLegacy)) return inLegacy
+        return null
     }
 
     private fun updateRegion(regionId: String, transform: (CoastalChartRegion) -> CoastalChartRegion) {
