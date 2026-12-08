@@ -1272,7 +1272,7 @@ private fun BaharRootApp(
                 activeSafetyTrip = activeSafetyTrip,
                 defaultDestinationHint = navigationMetrics?.targetName ?: "منطقة الصيد",
                 onOpenFamilySettings = { showFamilySafetySettingsDialog = true },
-                onStartTrip = { species, method, alsoStartTrack, notifyFamily, destination, expectedReturnMs ->
+                onStartTrip = { species: String, method: FishingMethod, alsoStartTrack: Boolean, notifyFamily: Boolean, destination: String, expectedReturnMs: Long ->
                     ActiveNavigationHolder.startTrip(species, method)
                     showTripSetupDialog = false
                     if (alsoStartTrack && !isRecordingTrack) {
@@ -1562,7 +1562,7 @@ private fun BaharRootApp(
         if (showFamilySafetySettingsDialog) {
             FamilySafetySettingsDialog(
                 initialProfile = familyProfile,
-                onSaveProfile = { name, contacts ->
+                onSaveProfile = { name: String, contacts: List<FamilyContact> ->
                     familySafetyManager.saveProfile(name, contacts)
                     scope.launch { snackbarHostState.showSnackbar("تم حفظ إعدادات أهل الصياد بنجاح ✓") }
                 },
