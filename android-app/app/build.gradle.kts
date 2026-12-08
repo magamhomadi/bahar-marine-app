@@ -22,7 +22,7 @@ android {
 
         val activationSecret = System.getenv("ACTIVATION_SECRET")
             ?: (project.findProperty("ACTIVATION_SECRET") as String?)
-            ?: ""
+            ?: "BAHAR-PRO-OFFLINE-2026-SECRET"
         buildConfigField("String", "ACTIVATION_SECRET", "\"$activationSecret\"")
 
         val supportWhatsapp = System.getenv("SUPPORT_WHATSAPP_PHONE")
