@@ -37,6 +37,9 @@ class OfflineGpsEngine(private val context: Context) {
         context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val fusedClient = LocationServices.getFusedLocationProviderClient(context)
 
+    fun isGpsProviderEnabled(): Boolean =
+        runCatching { locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER) }.getOrDefault(false)
+
     fun getLastSavedAnchorOrDefault(): Pair<Double, Double> {
         val lat = prefs.getFloat(KEY_ANCHOR_LAT, Float.NaN).toDouble()
         val lon = prefs.getFloat(KEY_ANCHOR_LON, Float.NaN).toDouble()

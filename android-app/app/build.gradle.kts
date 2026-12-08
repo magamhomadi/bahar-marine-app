@@ -30,6 +30,11 @@ android {
             ?: "966500000000"
         buildConfigField("String", "SUPPORT_WHATSAPP_PHONE", "\"$supportWhatsapp\"")
 
+        val geminiApiKey = System.getenv("GEMINI_API_KEY")
+            ?: (project.findProperty("GEMINI_API_KEY") as String?)
+            ?: ""
+        buildConfigField("String", "GEMINI_API_KEY", "\"$geminiApiKey\"")
+
         buildConfigField(
             "String",
             "MARINE_ZONES_URL",

@@ -3,23 +3,31 @@ package com.bahar.navigation.service
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import com.bahar.navigation.MainActivity
 import com.bahar.navigation.R
 import com.bahar.navigation.data.local.AppDatabase
 import com.bahar.navigation.data.local.TrackEntity
 import com.bahar.navigation.data.local.TrackPointEntity
+import com.bahar.navigation.location.ActiveNavigationHolder
+import com.bahar.navigation.location.MarineLocationFix
+import com.bahar.navigation.location.NavigationMetrics
 import com.bahar.navigation.location.OfflineGpsEngine
+import com.bahar.navigation.location.SignalMonitorEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.launch
+import kotlin.math.roundToInt
 
 class TrackRecordingService : Service() {
 
@@ -28,6 +36,9 @@ class TrackRecordingService : Service() {
     private var lastLat: Double? = null
     private var lastLon: Double? = null
     private var totalDistanceMeters: Double = 0.0
+    private var latestFix: MarineLocationFix? = null
+    private var recordingJob: Job? = null
+    private var metricsObserverJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -39,18 +50,39 @@ class TrackRecordingService : Service() {
             }
             ACTION_START -> {
                 val title = intent.getStringExtra(EXTRA_TRACK_TITLE) ?: "رحلة صيد"
-                startForeground(NOTIFICATION_ID, buildNotification())
+                startForeground(
+                    NOTIFICATION_ID,
+                    buildNotification(
+                        speedKnots = ActiveNavigationHolder.latestFix.value?.speedKnots ?: 0.0,
+                        metrics = ActiveNavigationHolder.liveMetrics.value
+                    )
+                )
                 startRecording(title)
+                observeNavigationUpdates()
             }
         }
         return START_STICKY
     }
 
+    private fun observeNavigationUpdates() {
+        metricsObserverJob?.cancel()
+        metricsObserverJob = serviceScope.launch {
+            ActiveNavigationHolder.liveMetrics.collect { metrics ->
+                refreshNotification(
+                    speedKnots = latestFix?.speedKnots ?: ActiveNavigationHolder.latestFix.value?.speedKnots ?: 0.0,
+                    metrics = metrics
+                )
+            }
+        }
+    }
+
     private fun startRecording(title: String) {
         val db = AppDatabase.getInstance(applicationContext)
         val gpsEngine = OfflineGpsEngine(applicationContext)
+        val signalMonitor = SignalMonitorEngine(applicationContext)
 
-        serviceScope.launch {
+        recordingJob?.cancel()
+        recordingJob = serviceScope.launch {
             val trackId = db.trackDao().insertTrack(TrackEntity(title = title))
             activeTrackId = trackId
 
@@ -58,7 +90,25 @@ class TrackRecordingService : Service() {
             gpsEngine.observeMarineLocation(intervalMs = 8000L, minDistanceM = 15f)
                 .catch { /* Keep service alive on transient GPS gaps */ }
                 .collect { fix ->
+                    latestFix = fix
+                    ActiveNavigationHolder.updateLiveLocation(fix)
+                    refreshNotification(
+                        speedKnots = fix.speedKnots,
+                        metrics = ActiveNavigationHolder.liveMetrics.value
+                    )
+
                     if (fix.accuracyMeters > 45f) return@collect
+
+                    // Lightweight automatic cellular signal sampling (every 60s or 250m)
+                    runCatching {
+                        signalMonitor.sampleAndPersistIfDue(
+                            lat = fix.latitude,
+                            lon = fix.longitude,
+                            db = db,
+                            nowMs = fix.timestampMs.takeIf { it > 0L } ?: System.currentTimeMillis()
+                        )
+                    }
+
                     val prevLat = lastLat
                     val prevLon = lastLon
                     if (prevLat != null && prevLon != null) {
@@ -84,9 +134,16 @@ class TrackRecordingService : Service() {
         }
     }
 
+    private fun refreshNotification(speedKnots: Double, metrics: NavigationMetrics?) {
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(NOTIFICATION_ID, buildNotification(speedKnots, metrics))
+    }
+
     private fun stopRecordingAndSelf() {
         val trackId = activeTrackId
         val dist = totalDistanceMeters
+        recordingJob?.cancel()
+        metricsObserverJob?.cancel()
         serviceScope.launch {
             if (trackId > 0) {
                 AppDatabase.getInstance(applicationContext)
@@ -98,7 +155,7 @@ class TrackRecordingService : Service() {
         }
     }
 
-    private fun buildNotification(): Notification {
+    private fun buildNotification(speedKnots: Double, metrics: NavigationMetrics?): Notification {
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -108,11 +165,46 @@ class TrackRecordingService : Service() {
             )
             manager.createNotificationChannel(channel)
         }
+
+        val speedText = "${"%.1f".format(speedKnots)} عقدة"
+        val titleText: String
+        val bodyText: String
+        if (metrics != null) {
+            val distText = if (metrics.distanceMeters < 1000.0) {
+                "${metrics.distanceMeters.roundToInt()} م"
+            } else {
+                "${"%.2f".format(metrics.distanceNm)} NM"
+            }
+            titleText = "ملاحة بحّار: ${metrics.targetName}"
+            bodyText = "السرعة: $speedText · المتبقي: $distText · ${metrics.routeStatusLabelAr}"
+        } else {
+            val recordedDistText = if (totalDistanceMeters < 1000.0) {
+                "${totalDistanceMeters.roundToInt()} م"
+            } else {
+                "${"%.2f".format(totalDistanceMeters / 1852.0)} NM"
+            }
+            titleText = getString(R.string.track_notification_title)
+            bodyText = "السرعة: $speedText · المسجل: $recordedDistText · بدون هدف محدد"
+        }
+
+        val openAppIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val contentPendingIntent = PendingIntent.getActivity(
+            this,
+            NOTIFICATION_ID,
+            openAppIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle(getString(R.string.track_notification_title))
-            .setContentText(getString(R.string.track_notification_body))
+            .setContentTitle(titleText)
+            .setContentText(bodyText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setContentIntent(contentPendingIntent)
             .build()
     }
 

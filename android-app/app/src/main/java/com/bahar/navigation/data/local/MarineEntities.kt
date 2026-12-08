@@ -17,6 +17,19 @@ enum class MarineZoneType(val labelAr: String) {
     FISHING_HOTSPOT("منطقة صيد وفيرة")
 }
 
+enum class FishingMethod(val labelAr: String) {
+    HAND_LINE("خيط / جلب"),
+    NETS("شباك"),
+    TROLLING("لفاح / جر"),
+    DIVING("غوص")
+}
+
+enum class CatchAbundance(val labelAr: String, val scoreWeight: Double) {
+    EXCELLENT("ممتاز", 3.0),
+    MEDIUM("متوسط", 1.8),
+    POOR("ضعيف", 0.6)
+}
+
 @Entity(tableName = "waypoints")
 data class WaypointEntity(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
@@ -75,3 +88,45 @@ data class TrackPointEntity(
     val accuracyMeters: Float,
     val timestampMs: Long = System.currentTimeMillis()
 )
+
+@Entity(tableName = "fishing_logs")
+data class FishingLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val spotName: String,
+    val latitude: Double,
+    val longitude: Double,
+    val fishSpecies: String,
+    val method: FishingMethod,
+    val abundance: CatchAbundance,
+    val timestampMs: Long = System.currentTimeMillis(),
+    val hourOfDay: Int,
+    val windKnots: Double,
+    val waveMeters: Double,
+    val tideLabel: String,
+    val notes: String = ""
+)
+
+enum class SignalLevel(val labelAr: String, val score: Int) {
+    STRONG("قوية", 3),
+    MEDIUM("متوسطة", 2),
+    WEAK("ضعيفة", 1)
+}
+
+enum class CellularNetworkType(val labelAr: String) {
+    NET_2G("2G"),
+    NET_3G("3G"),
+    NET_4G("4G"),
+    NET_5G("5G"),
+    UNKNOWN("شبكة")
+}
+
+@Entity(tableName = "signal_spots")
+data class SignalSpotEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val latitude: Double,
+    val longitude: Double,
+    val signalLevel: SignalLevel,
+    val networkType: CellularNetworkType,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+

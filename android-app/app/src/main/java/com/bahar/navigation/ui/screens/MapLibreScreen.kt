@@ -2,6 +2,10 @@ package com.bahar.navigation.ui.screens
 
 import android.content.ComponentCallbacks2
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
 import android.util.Log
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
@@ -10,14 +14,17 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -41,6 +48,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -55,15 +63,26 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.bahar.navigation.ai.RecommendedFishingSpot
 import com.bahar.navigation.data.OfflineMarineWeatherCache
 import com.bahar.navigation.data.local.MarineZoneEntity
 import com.bahar.navigation.data.local.MarineZoneType
+import com.bahar.navigation.data.local.SignalLevel
+import com.bahar.navigation.data.local.SignalSpotEntity
 import com.bahar.navigation.data.local.TrackPointEntity
 import com.bahar.navigation.data.local.WaypointCategory
 import com.bahar.navigation.data.local.WaypointEntity
+import com.bahar.navigation.location.ActiveFamilySafetyTrip
+import com.bahar.navigation.location.ActiveRouteState
+import com.bahar.navigation.location.ActiveTripConfig
+import com.bahar.navigation.location.FamilySafetyManager
 import com.bahar.navigation.location.HazardProximityAlert
 import com.bahar.navigation.location.MarineLocationFix
+import com.bahar.navigation.location.MarineNavigationMath
+import com.bahar.navigation.location.NavigationBannerAlert
+import com.bahar.navigation.location.NavigationMetrics
 import com.bahar.navigation.location.OfflineGpsEngine
+import com.bahar.navigation.location.RouteAlertSeverity
 import com.bahar.navigation.maps.AutoCacheStage
 import com.bahar.navigation.maps.AutoCacheUiState
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
@@ -80,13 +99,18 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -95,14 +119,27 @@ enum class MarineMapFilter(val labelAr: String) {
     ALL("الكل"),
     FISHING("أماكن الصيد"),
     DANGER("المناطق الخطرة"),
-    SIGNAL("نقاط الاتصال"),
+    SIGNAL("نقاط تغطية الشبكة"),
     TRACKS("مساراتي")
 }
 
 sealed class SelectedMapPoint {
     data class SavedWaypoint(val waypoint: WaypointEntity) : SelectedMapPoint()
     data class RemoteOrSeedZone(val zone: MarineZoneEntity) : SelectedMapPoint()
+    data class AiSpot(val spot: RecommendedFishingSpot) : SelectedMapPoint()
+    data class SignalSpot(val spot: SignalSpotEntity) : SelectedMapPoint()
 }
+
+private data class NearestSignalCandidate(
+    val title: String,
+    val subtitle: String,
+    val detail: String,
+    val latitude: Double,
+    val longitude: Double,
+    val distanceMeters: Double,
+    val bearingDeg: Float,
+    val asWaypoint: WaypointEntity
+)
 
 private enum class MapLoadPhase {
     LOADING,
@@ -114,11 +151,13 @@ private enum class MapLoadPhase {
 @Composable
 fun MapLibreScreen(
     currentFix: MarineLocationFix?,
+    isGpsServiceEnabled: Boolean,
     initialAnchorLat: Double,
     initialAnchorLon: Double,
     boatHeadingDeg: Float,
     waypoints: List<WaypointEntity>,
     marineZones: List<MarineZoneEntity>,
+    signalSpots: List<SignalSpotEntity>,
     trackPoints: List<TrackPointEntity>,
     activeFilter: MarineMapFilter,
     isNightAmoled: Boolean,
@@ -126,6 +165,12 @@ fun MapLibreScreen(
     autoCacheManager: AutoOfflineCoastalCacheManager,
     autoCacheState: AutoCacheUiState,
     activeHazardAlert: HazardProximityAlert?,
+    activeRouteState: ActiveRouteState,
+    navigationMetrics: NavigationMetrics?,
+    navigationBannerAlert: NavigationBannerAlert?,
+    recommendedSpots: List<RecommendedFishingSpot>,
+    activeTripConfig: ActiveTripConfig,
+    activeSafetyTrip: ActiveFamilySafetyTrip,
     incomingSosAlert: SharedMarinePacket?,
     isRecordingTrack: Boolean,
     isRecordingVoice: Boolean,
@@ -143,6 +188,15 @@ fun MapLibreScreen(
     playingVoiceWaypointId: Long?,
     onPlayOrStopVoice: (WaypointEntity) -> Unit,
     onNavigateToWaypoint: (WaypointEntity) -> Unit,
+    onStartRouteToWaypoint: (WaypointEntity) -> Unit,
+    onAddWaypointToRoute: (WaypointEntity) -> Unit,
+    onAdvanceRouteLeg: () -> Unit,
+    onClearRoute: () -> Unit,
+    onOpenTripSetup: () -> Unit,
+    onOpenQuickCatchLog: () -> Unit,
+    onOpenSmartAdvisor: () -> Unit,
+    onArrivedSafely: () -> Unit,
+    onSendPendingSafeReturn: () -> Unit,
     onShareWaypoint: (WaypointEntity) -> Unit,
     onNavigateToSos: (SharedMarinePacket) -> Unit,
     onDismissSos: () -> Unit
@@ -152,12 +206,16 @@ fun MapLibreScreen(
     val haptic = LocalHapticFeedback.current
 
     var dismissedAlertId by remember { mutableStateOf<String?>(null) }
+    var dismissedNavAlertKey by remember { mutableStateOf<String?>(null) }
     var appliedStyleSignature by remember { mutableStateOf<String?>(null) }
     var markerRenderSignature by remember { mutableStateOf<String?>(null) }
     var followBoatCamera by remember { mutableStateOf(true) }
     var hasCenteredOnRealGps by remember { mutableStateOf(false) }
     var selectedPoint by remember { mutableStateOf<SelectedMapPoint?>(null) }
+    var showNearestSignalDialog by remember { mutableStateOf(false) }
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
+    val latestSignalSpots by rememberUpdatedState(signalSpots)
+    val latestActiveFilter by rememberUpdatedState(activeFilter)
 
     var styleAttemptNonce by remember { mutableIntStateOf(0) }
     var styleLoaded by remember { mutableStateOf(false) }
@@ -291,7 +349,7 @@ fun MapLibreScreen(
         }
 
         val styleListener = MapView.OnDidFinishLoadingStyleListener {
-            Log.d(TAG, "MapLibre didFinishLoadingStyle (local OSM+OpenSeaMap or local chart)")
+            Log.d(TAG, "MapLibre didFinishLoadingStyle")
             mapErrorDetail = null
             styleLoaded = true
             mapLoadPhase = MapLoadPhase.READY
@@ -306,7 +364,7 @@ fun MapLibreScreen(
         }
     }
 
-    // Trigger OfflineManager 35km cache ONLY after local OSM+OpenSeaMap style loaded AND genuine GPS fix exists
+    // Trigger OfflineManager 35km cache ONLY after style loaded AND genuine GPS fix exists
     LaunchedEffect(styleLoaded, currentFix?.latitude, currentFix?.longitude, isNightAmoled, validActiveChartFile?.absolutePath) {
         val fix = currentFix ?: return@LaunchedEffect
         if (!styleLoaded || validActiveChartFile != null) return@LaunchedEffect
@@ -353,7 +411,10 @@ fun MapLibreScreen(
                 boatHeadingDeg = boatHeadingDeg,
                 waypoints = waypoints,
                 marineZones = marineZones,
-                trackPoints = trackPoints
+                signalSpots = signalSpots,
+                trackPoints = trackPoints,
+                activeRouteState = activeRouteState,
+                recommendedSpots = recommendedSpots
             )
         }
     }
@@ -366,7 +427,7 @@ fun MapLibreScreen(
         }
     }
 
-    // Update GeoJSON layers, markers, and smooth camera tracking whenever marine data or GPS changes
+    // Update GeoJSON layers, markers, route lines, AI highlights, and smooth camera tracking
     LaunchedEffect(
         mapInstance,
         activeFilter,
@@ -374,7 +435,10 @@ fun MapLibreScreen(
         boatHeadingDeg,
         waypoints,
         marineZones,
+        signalSpots,
         trackPoints,
+        activeRouteState,
+        recommendedSpots,
         styleLoaded
     ) {
         val map = mapInstance ?: return@LaunchedEffect
@@ -388,7 +452,10 @@ fun MapLibreScreen(
             boatHeadingDeg = boatHeadingDeg,
             waypoints = waypoints,
             marineZones = marineZones,
-            trackPoints = trackPoints
+            signalSpots = signalSpots,
+            trackPoints = trackPoints,
+            activeRouteState = activeRouteState,
+            recommendedSpots = recommendedSpots
         )
 
         val fix = currentFix
@@ -417,7 +484,12 @@ fun MapLibreScreen(
 
         val filteredWaypoints = filterWaypointsForMap(waypoints, activeFilter)
         val filteredZones = filterZonesForMap(marineZones, activeFilter)
-        val nextMarkerSig = "${activeFilter.name}:${filteredWaypoints.size}:${filteredWaypoints.hashCode()}:${filteredZones.size}:${filteredZones.hashCode()}"
+        val visibleAiSpots = if (activeFilter == MarineMapFilter.ALL || activeFilter == MarineMapFilter.FISHING) {
+            recommendedSpots
+        } else {
+            emptyList()
+        }
+        val nextMarkerSig = "${activeFilter.name}:${filteredWaypoints.hashCode()}:${filteredZones.hashCode()}:${visibleAiSpots.hashCode()}"
         if (markerRenderSignature != nextMarkerSig) {
             markerRenderSignature = nextMarkerSig
             map.clear()
@@ -436,23 +508,44 @@ fun MapLibreScreen(
                         .title("$tag: ${zone.name}")
                 )
             }
+            for (spot in visibleAiSpots) {
+                val alreadyMarked = filteredWaypoints.any {
+                    OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, spot.latitude, spot.longitude) < 20.0
+                } || filteredZones.any {
+                    OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, spot.latitude, spot.longitude) < 20.0
+                }
+                if (!alreadyMarked) {
+                    map.addMarker(
+                        MarkerOptions()
+                            .position(LatLng(spot.latitude, spot.longitude))
+                            .title("ترشيح ذكي (${spot.scorePercent}%): ${spot.name}")
+                    )
+                }
+            }
         }
 
         map.setOnMarkerClickListener { marker ->
             val lat = marker.position.latitude
             val lon = marker.position.longitude
             val matchedWp = filteredWaypoints.firstOrNull {
-                OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, lat, lon) < 12.0
+                OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, lat, lon) < 15.0
             }
             if (matchedWp != null) {
                 selectedPoint = SelectedMapPoint.SavedWaypoint(matchedWp)
                 return@setOnMarkerClickListener true
             }
             val matchedZone = filteredZones.firstOrNull {
-                OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, lat, lon) < 12.0
+                OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, lat, lon) < 15.0
             }
             if (matchedZone != null) {
                 selectedPoint = SelectedMapPoint.RemoteOrSeedZone(matchedZone)
+                return@setOnMarkerClickListener true
+            }
+            val matchedAi = visibleAiSpots.firstOrNull {
+                OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, lat, lon) < 25.0
+            }
+            if (matchedAi != null) {
+                selectedPoint = SelectedMapPoint.AiSpot(matchedAi)
                 return@setOnMarkerClickListener true
             }
             false
@@ -471,7 +564,43 @@ fun MapLibreScreen(
                             }
                         }
 
-                        // Immediately anchor camera to last saved GPS, imported chart center, or Hodeidah coast, never (0.0, 0.0)
+                        map.addOnMapClickListener { latLng ->
+                            val filterNow = latestActiveFilter
+                            val spotsNow = latestSignalSpots
+                            if (filterNow != MarineMapFilter.ALL && filterNow != MarineMapFilter.SIGNAL) {
+                                return@addOnMapClickListener false
+                            }
+                            if (spotsNow.isEmpty()) return@addOnMapClickListener false
+
+                            val screenPoint = map.projection.toScreenLocation(latLng)
+                            val hits = map.queryRenderedFeatures(
+                                screenPoint,
+                                "bahar_sig_layer_strong",
+                                "bahar_sig_layer_medium",
+                                "bahar_sig_layer_weak"
+                            )
+                            if (hits.isNotEmpty()) {
+                                val hitId = hits.firstOrNull()?.getNumberProperty("spotId")?.toLong()
+                                val matchedSpot = if (hitId != null) {
+                                    spotsNow.firstOrNull { it.id == hitId }
+                                } else {
+                                    spotsNow.minByOrNull {
+                                        OfflineGpsEngine.distanceMeters(
+                                            it.latitude,
+                                            it.longitude,
+                                            latLng.latitude,
+                                            latLng.longitude
+                                        )
+                                    }
+                                }
+                                if (matchedSpot != null) {
+                                    selectedPoint = SelectedMapPoint.SignalSpot(matchedSpot)
+                                    return@addOnMapClickListener true
+                                }
+                            }
+                            false
+                        }
+
                         val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
                         val chartCenter = validActiveChartFile?.let { LocalMapStyles.getChartCenter(it) }
                         val startLat = validFix?.latitude ?: chartCenter?.first ?: safeAnchorLat
@@ -493,7 +622,7 @@ fun MapLibreScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Top Overlay: Flexible Semi-Transparent Info Bar + Honest Map/Offline Status + Alerts
+        // Top Overlay: Info Bar + Active Navigation HUD Card + Map Status + Safety Alerts
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -502,8 +631,12 @@ fun MapLibreScreen(
                 .animateContentSize(),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+            val validMoonLon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
+                ?: safeAnchorLon
             MarineInfoBar(
                 currentFix = currentFix,
+                isGpsServiceEnabled = isGpsServiceEnabled,
+                currentLonForMoon = validMoonLon,
                 batteryPercent = batteryPercent,
                 weatherCache = weatherCache,
                 isSyncingWeather = isSyncingWeather,
@@ -513,7 +646,118 @@ fun MapLibreScreen(
                 onRefreshWeather = onRefreshWeather
             )
 
-            // Honest network/style/offline status row
+            // Active Route Guidance HUD Card
+            if (navigationMetrics != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(16.dp),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                val legTag = if (navigationMetrics.totalLegs > 1) {
+                                    " (${navigationMetrics.legIndex + 1}/${navigationMetrics.totalLegs})"
+                                } else {
+                                    ""
+                                }
+                                Text(
+                                    text = "المسار إلى: ${navigationMetrics.targetName}$legTag",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = navigationMetrics.routeStatusLabelAr,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = when {
+                                        navigationMetrics.isOffCourse -> MaterialTheme.colorScheme.error
+                                        navigationMetrics.isArrived -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.secondary
+                                    }
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                if (navigationMetrics.legIndex + 1 < navigationMetrics.totalLegs) {
+                                    TextButton(
+                                        onClick = onAdvanceRouteLeg,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.defaultMinSize(minHeight = 32.dp)
+                                    ) {
+                                        Text("التالي", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+                                OutlinedButton(
+                                    onClick = { onNavigateToWaypoint(navigationMetrics.targetWaypoint) },
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 32.dp)
+                                ) {
+                                    Text("بوصلة", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+                                }
+                                IconButton(
+                                    onClick = onClearRoute,
+                                    modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "إيقاف المسار",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("المتبقي", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = "${navigationMetrics.distanceMetersLabel} (${navigationMetrics.distanceNmLabel})",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Column(modifier = Modifier.weight(0.75f), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("الاتجاه المطلوب", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = "${navigationMetrics.bearingDeg.roundToInt()}°",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            Column(modifier = Modifier.weight(0.85f), horizontalAlignment = Alignment.End) {
+                                Text("الوصول (ETA)", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = navigationMetrics.etaTextAr,
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Honest network/style/offline status row + trip status pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -588,18 +832,145 @@ fun MapLibreScreen(
                     Box(modifier = Modifier)
                 }
 
-                if (isRecordingTrack) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(12.dp)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (activeSafetyTrip.isActive && activeSafetyTrip.notifyFamilyEnabled) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = onArrivedSafely
+                        ) {
+                            Text(
+                                text = "وصلت بسلام ✓ (${FamilySafetyManager.formatExpectedReturnTime(activeSafetyTrip.expectedReturnTimeMs)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    } else if (activeTripConfig.isActive) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = onOpenTripSetup
+                        ) {
+                            Text(
+                                text = "رحلة: ${activeTripConfig.targetSpecies}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+
+                    if (isRecordingTrack) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "● تسجيل المسار",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onError,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Pending Safe-Return Reassurance Banner
+            if (!activeSafetyTrip.pendingSafeReturnMessage.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.tertiary, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
                     ) {
                         Text(
-                            text = "● تسجيل المسار نشط",
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onError,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            text = "رسالة (وصلت بسلام) جاهزة للإرسال للأهل",
+                            color = MaterialTheme.colorScheme.onTertiary,
+                            fontWeight = FontWeight.Bold
                         )
+                        Text(
+                            text = "تُرسل فور توفر أي تغطية شبكة (واتساب أو SMS)",
+                            color = MaterialTheme.colorScheme.onTertiary,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Button(
+                        onClick = onSendPendingSafeReturn,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.onTertiary,
+                            contentColor = MaterialTheme.colorScheme.tertiary
+                        ),
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 38.dp)
+                    ) {
+                        Text("إرسال الآن", fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                }
+            }
+
+            // Route Arrival (<100m) / Off-Course (>150m) Banner
+            if (navigationBannerAlert != null && navigationBannerAlert.alertKey != dismissedNavAlertKey) {
+                val isArrival = navigationBannerAlert.severity == RouteAlertSeverity.ARRIVAL
+                val bg = if (isArrival) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
+                val fg = if (isArrival) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onError
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(bg, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp)
+                    ) {
+                        Text(
+                            text = navigationBannerAlert.title,
+                            color = fg,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = navigationBannerAlert.message,
+                            color = fg,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            if (isArrival && navigationMetrics != null &&
+                                navigationMetrics.legIndex + 1 < navigationMetrics.totalLegs
+                            ) {
+                                onAdvanceRouteLeg()
+                            } else {
+                                dismissedNavAlertKey = navigationBannerAlert.alertKey
+                            }
+                        },
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = fg),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                    ) {
+                        val btnLabel = if (isArrival && navigationMetrics != null &&
+                            navigationMetrics.legIndex + 1 < navigationMetrics.totalLegs
+                        ) {
+                            "النقطة التالية"
+                        } else {
+                            "تم"
+                        }
+                        Text(btnLabel, maxLines = 1)
                     }
                 }
             }
@@ -695,44 +1066,114 @@ fun MapLibreScreen(
             }
         }
 
-        // Recenter on Boat FAB (Bottom-Start corner)
-        SmallFloatingActionButton(
-            onClick = {
-                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                followBoatCamera = true
-                val fix = currentFix
-                val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
-                val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
-                mapInstance?.animateCamera(
-                    CameraUpdateFactory.newLatLngZoom(
-                        LatLng(targetLat, targetLon),
-                        COASTAL_DEFAULT_ZOOM
-                    ),
-                    650
-                )
-            },
-            containerColor = if (followBoatCamera) {
-                MaterialTheme.colorScheme.primaryContainer
-            } else {
-                MaterialTheme.colorScheme.surface
-            },
-            contentColor = if (followBoatCamera) {
-                MaterialTheme.colorScheme.onPrimaryContainer
-            } else {
-                MaterialTheme.colorScheme.onSurface
-            },
-            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+        // Bottom-Start One-Handed Cluster: Nearest Signal + Smart Advisor AI + Catch Log / Trip + Recenter Boat
+        Column(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 16.dp, bottom = 18.dp)
+                .padding(start = 16.dp, bottom = 18.dp),
+            horizontalAlignment = Alignment.Start,
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Icon(
-                imageVector = BaharIcons.MyLocationTarget,
-                contentDescription = "تحديد موقع القارب"
+            SmallFloatingActionButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenSmartAdvisor()
+                },
+                containerColor = MaterialTheme.colorScheme.tertiaryContainer,
+                contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+            ) {
+                Icon(
+                    imageVector = BaharIcons.SmartSparkle,
+                    contentDescription = "المستشار البحري الذكي"
+                )
+            }
+
+            SmallFloatingActionButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    if (activeTripConfig.isActive) {
+                        onOpenQuickCatchLog()
+                    } else {
+                        onOpenTripSetup()
+                    }
+                },
+                containerColor = if (activeTripConfig.isActive) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.secondaryContainer
+                },
+                contentColor = if (activeTripConfig.isActive) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSecondaryContainer
+                },
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+            ) {
+                Icon(
+                    imageVector = BaharIcons.FishCatch,
+                    contentDescription = if (activeTripConfig.isActive) "تسجيل حصيلة الصيد" else "بدء رحلة صيد"
+                )
+            }
+
+            SmallFloatingActionButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    followBoatCamera = true
+                    val fix = currentFix
+                    val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
+                    val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
+                    mapInstance?.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(
+                            LatLng(targetLat, targetLon),
+                            COASTAL_DEFAULT_ZOOM
+                        ),
+                        650
+                    )
+                },
+                containerColor = if (followBoatCamera) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surface
+                },
+                contentColor = if (followBoatCamera) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+            ) {
+                Icon(
+                    imageVector = BaharIcons.MyLocationTarget,
+                    contentDescription = "تحديد موقع القارب"
+                )
+            }
+
+            ExtendedFloatingActionButton(
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    showNearestSignalDialog = true
+                },
+                icon = {
+                    Icon(
+                        imageVector = BaharIcons.CellSignal,
+                        contentDescription = null
+                    )
+                },
+                text = {
+                    Text(
+                        text = "أقرب نقطة اتصال",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                },
+                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
             )
         }
 
-        // Google-Maps-style Floating Action Cluster (Bottom-End corner): SOS + Return to Port + Save My Location
+        // Bottom-End Floating Action Cluster: SOS + Return to Port + Save My Location
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -795,7 +1236,7 @@ fun MapLibreScreen(
             )
         }
 
-        // Standard Material 3 ModalBottomSheet with DragHandle & Smooth Swipe-to-Dismiss
+        // Material 3 ModalBottomSheet with Route Line + Multi-Point Route + Compass + Share
         selectedPoint?.let { selection ->
             val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
             val title: String
@@ -840,6 +1281,39 @@ fun MapLibreScreen(
                         } else {
                             WaypointCategory.FISHING_SPOT
                         },
+                        notes = seasonOrDetails
+                    )
+                    rawWaypoint = null
+                }
+                is SelectedMapPoint.AiSpot -> {
+                    val spot = selection.spot
+                    title = spot.name
+                    categoryAr = "ترشيح ذكي (${spot.scorePercent}%)"
+                    seasonOrDetails = "أفضل وقت: ${spot.bestHourLabelAr} · ${spot.reasonAr}"
+                    targetLat = spot.latitude
+                    targetLon = spot.longitude
+                    asWaypoint = WaypointEntity(
+                        name = spot.name,
+                        latitude = spot.latitude,
+                        longitude = spot.longitude,
+                        category = WaypointCategory.FISHING_SPOT,
+                        notes = seasonOrDetails
+                    )
+                    rawWaypoint = null
+                }
+                is SelectedMapPoint.SignalSpot -> {
+                    val sig = selection.spot
+                    val dateStr = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.US).format(Date(sig.timestampMs))
+                    title = "نقطة تغطية شبكة (${sig.signalLevel.labelAr})"
+                    categoryAr = "تغطية ${sig.networkType.labelAr}"
+                    seasonOrDetails = "قوة الإشارة: ${sig.signalLevel.labelAr} · الشبكة: ${sig.networkType.labelAr} · رُصدت: $dateStr"
+                    targetLat = sig.latitude
+                    targetLon = sig.longitude
+                    asWaypoint = WaypointEntity(
+                        name = "تغطية ${sig.networkType.labelAr} (${sig.signalLevel.labelAr})",
+                        latitude = sig.latitude,
+                        longitude = sig.longitude,
+                        category = WaypointCategory.SIGNAL_COVERAGE,
                         notes = seasonOrDetails
                     )
                     rawWaypoint = null
@@ -890,9 +1364,55 @@ fun MapLibreScreen(
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                selectedPoint = null
+                                onStartRouteToWaypoint(asWaypoint)
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .weight(1.25f)
+                                .defaultMinSize(minHeight = 48.dp)
+                        ) {
+                            Icon(
+                                imageVector = BaharIcons.RouteLine,
+                                contentDescription = null,
+                                modifier = Modifier.padding(end = 6.dp)
+                            )
+                            Text(
+                                text = "رسم المسار",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+
+                        if (activeRouteState.isActive) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedPoint = null
+                                    onAddWaypointToRoute(asWaypoint)
+                                },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 48.dp)
+                            ) {
+                                Text("+ للمسار", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 selectedPoint = null
@@ -901,8 +1421,8 @@ fun MapLibreScreen(
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
-                                .weight(1.3f)
-                                .defaultMinSize(minHeight = 48.dp)
+                                .weight(1.2f)
+                                .defaultMinSize(minHeight = 46.dp)
                         ) {
                             Icon(
                                 imageVector = BaharIcons.CompassExplore,
@@ -912,7 +1432,7 @@ fun MapLibreScreen(
                             Text(
                                 text = "توجيه بالبوصلة",
                                 fontWeight = FontWeight.Bold,
-                                maxLines = 2,
+                                maxLines = 1,
                                 textAlign = TextAlign.Center
                             )
                         }
@@ -927,7 +1447,7 @@ fun MapLibreScreen(
                             shape = RoundedCornerShape(14.dp),
                             modifier = Modifier
                                 .weight(0.9f)
-                                .defaultMinSize(minHeight = 48.dp)
+                                .defaultMinSize(minHeight = 46.dp)
                         ) {
                             Icon(
                                 imageVector = BaharIcons.SharePoint,
@@ -958,6 +1478,112 @@ fun MapLibreScreen(
                     }
                 }
             }
+        }
+
+        if (showNearestSignalDialog) {
+            val boatLat = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude
+                ?: safeAnchorLat
+            val boatLon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
+                ?: safeAnchorLon
+
+            val nearestCandidate = remember(signalSpots, waypoints, boatLat, boatLon) {
+                findNearestSignalSpot(
+                    boatLat = boatLat,
+                    boatLon = boatLon,
+                    signalSpots = signalSpots,
+                    waypoints = waypoints
+                )
+            }
+
+            AlertDialog(
+                onDismissRequest = { showNearestSignalDialog = false },
+                title = {
+                    Text(
+                        text = "أقرب نقطة تغطية اتصال",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    if (nearestCandidate == null) {
+                        Text(
+                            text = "لم تُسجل نقاط تغطية شبكة بعد.\n\nأثناء تسجيل مسار الرحلة، يقوم بحّار تلقائياً بحفظ أماكن التغطية الخلوية كل 60 ثانية أو 250 متراً، كما يمكنك حفظ نقطة تغطية يدوياً من قائمة المزيد.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    } else {
+                        val distLabel = if (nearestCandidate.distanceMeters < 1000.0) {
+                            "${nearestCandidate.distanceMeters.roundToInt()} متر"
+                        } else {
+                            "${"%.2f".format(nearestCandidate.distanceMeters / 1852.0)} ميل بحري (${(nearestCandidate.distanceMeters / 1000.0).let { "%.1f".format(it) }} كم)"
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = nearestCandidate.title,
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "المسافة عن القارب: $distLabel",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "الاتجاه بالبوصلة: ${nearestCandidate.bearingDeg.roundToInt()}° · ${nearestCandidate.subtitle}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = nearestCandidate.detail,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    if (nearestCandidate != null) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    showNearestSignalDialog = false
+                                    onStartRouteToWaypoint(nearestCandidate.asWaypoint)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            ) {
+                                Text("على الخريطة", fontWeight = FontWeight.Bold)
+                            }
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    showNearestSignalDialog = false
+                                    onNavigateToWaypoint(nearestCandidate.asWaypoint)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                            ) {
+                                Icon(
+                                    imageVector = BaharIcons.CompassExplore,
+                                    contentDescription = null
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("توجيه بالبوصلة", fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    } else {
+                        Button(onClick = { showNearestSignalDialog = false }) {
+                            Text("حسناً")
+                        }
+                    }
+                },
+                dismissButton = {
+                    if (nearestCandidate != null) {
+                        TextButton(onClick = { showNearestSignalDialog = false }) {
+                            Text("إغلاق")
+                        }
+                    }
+                }
+            )
         }
     }
 }
@@ -1023,6 +1649,71 @@ private fun ensureMarineOverlayLayers(style: Style) {
         )
     }
 
+    if (style.getSource("bahar_ai_spots_src") == null) {
+        style.addSource(GeoJsonSource("bahar_ai_spots_src", emptyFeatureCollection()))
+        style.addLayer(
+            CircleLayer("bahar_ai_spots_halo", "bahar_ai_spots_src").withProperties(
+                PropertyFactory.circleColor("#10B981"),
+                PropertyFactory.circleOpacity(0.28f),
+                PropertyFactory.circleRadius(18f),
+                PropertyFactory.circleStrokeColor("#FDE047"),
+                PropertyFactory.circleStrokeWidth(2.2f)
+            )
+        )
+        style.addLayer(
+            CircleLayer("bahar_ai_spots_core", "bahar_ai_spots_src").withProperties(
+                PropertyFactory.circleColor("#10B981"),
+                PropertyFactory.circleRadius(6.5f),
+                PropertyFactory.circleStrokeColor("#FFFFFF"),
+                PropertyFactory.circleStrokeWidth(1.8f)
+            )
+        )
+    }
+
+    if (style.getImage("bahar_sig_strong") == null) {
+        style.addImage("bahar_sig_strong", createSignalIconBitmap(0xFF16A34A.toInt(), 3))
+    }
+    if (style.getImage("bahar_sig_medium") == null) {
+        style.addImage("bahar_sig_medium", createSignalIconBitmap(0xFF84CC16.toInt(), 2))
+    }
+    if (style.getImage("bahar_sig_weak") == null) {
+        style.addImage("bahar_sig_weak", createSignalIconBitmap(0xFFFACC15.toInt(), 1))
+    }
+
+    if (style.getSource("bahar_signal_spots_src") == null) {
+        style.addSource(GeoJsonSource("bahar_signal_spots_src", emptyFeatureCollection()))
+        style.addLayer(
+            SymbolLayer("bahar_sig_layer_weak", "bahar_signal_spots_src")
+                .withProperties(
+                    PropertyFactory.iconImage("bahar_sig_weak"),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
+                    PropertyFactory.iconSize(0.92f)
+                )
+                .withFilter(Expression.eq(Expression.get("level"), Expression.literal("WEAK")))
+        )
+        style.addLayer(
+            SymbolLayer("bahar_sig_layer_medium", "bahar_signal_spots_src")
+                .withProperties(
+                    PropertyFactory.iconImage("bahar_sig_medium"),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
+                    PropertyFactory.iconSize(0.96f)
+                )
+                .withFilter(Expression.eq(Expression.get("level"), Expression.literal("MEDIUM")))
+        )
+        style.addLayer(
+            SymbolLayer("bahar_sig_layer_strong", "bahar_signal_spots_src")
+                .withProperties(
+                    PropertyFactory.iconImage("bahar_sig_strong"),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
+                    PropertyFactory.iconSize(1.0f)
+                )
+                .withFilter(Expression.eq(Expression.get("level"), Expression.literal("STRONG")))
+        )
+    }
+
     if (style.getSource("bahar_tracks_src") == null) {
         style.addSource(GeoJsonSource("bahar_tracks_src", emptyFeatureCollection()))
         style.addLayer(
@@ -1035,12 +1726,37 @@ private fun ensureMarineOverlayLayers(style: Style) {
         )
     }
 
+    if (style.getSource("bahar_route_src") == null) {
+        style.addSource(GeoJsonSource("bahar_route_src", emptyFeatureCollection()))
+        style.addLayer(
+            LineLayer("bahar_route_line", "bahar_route_src").withProperties(
+                PropertyFactory.lineColor("#22D3EE"),
+                PropertyFactory.lineWidth(4.5f),
+                PropertyFactory.lineDasharray(arrayOf(2.4f, 1.6f)),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    if (style.getSource("bahar_route_targets_src") == null) {
+        style.addSource(GeoJsonSource("bahar_route_targets_src", emptyFeatureCollection()))
+        style.addLayer(
+            CircleLayer("bahar_route_targets_circle", "bahar_route_targets_src").withProperties(
+                PropertyFactory.circleColor("#06B6D4"),
+                PropertyFactory.circleRadius(7.5f),
+                PropertyFactory.circleStrokeColor("#FFFFFF"),
+                PropertyFactory.circleStrokeWidth(2.2f)
+            )
+        )
+    }
+
     if (style.getSource("bahar_boat_src") == null) {
         style.addSource(GeoJsonSource("bahar_boat_src", emptyFeatureCollection()))
         style.addLayer(
             LineLayer("bahar_boat_heading_line", "bahar_boat_src").withProperties(
                 PropertyFactory.lineColor("#FACC15"),
-                PropertyFactory.lineWidth(4.2f),
+                PropertyFactory.lineWidth(3.6f),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND)
             )
         )
@@ -1062,7 +1778,10 @@ private fun updateMarineGeoJsonSources(
     boatHeadingDeg: Float,
     waypoints: List<WaypointEntity>,
     marineZones: List<MarineZoneEntity>,
-    trackPoints: List<TrackPointEntity>
+    signalSpots: List<SignalSpotEntity>,
+    trackPoints: List<TrackPointEntity>,
+    activeRouteState: ActiveRouteState,
+    recommendedSpots: List<RecommendedFishingSpot>
 ) {
     val visibleZones = filterZonesForMap(marineZones, filter)
     val visibleWaypoints = filterWaypointsForMap(waypoints, filter)
@@ -1095,6 +1814,46 @@ private fun updateMarineGeoJsonSources(
     (style.getSource("bahar_hotspot_src") as? GeoJsonSource)
         ?.setGeoJson(wrapFeatures(hotspotFeatures))
 
+    // AI top 3 spots highlight points
+    val showAi = filter == MarineMapFilter.ALL || filter == MarineMapFilter.FISHING
+    val aiSpotFeatures = if (showAi) {
+        recommendedSpots.map { spot ->
+            JSONObject().apply {
+                put("type", "Feature")
+                put("geometry", JSONObject().apply {
+                    put("type", "Point")
+                    put("coordinates", JSONArray().put(spot.longitude).put(spot.latitude))
+                })
+            }
+        }
+    } else {
+        emptyList()
+    }
+    (style.getSource("bahar_ai_spots_src") as? GeoJsonSource)
+        ?.setGeoJson(wrapFeatures(aiSpotFeatures))
+
+    // Auto Signal Coverage Map spots (green for strong, lime-yellow for medium, yellow for weak)
+    val showSignals = filter == MarineMapFilter.ALL || filter == MarineMapFilter.SIGNAL
+    val signalFeatures = if (showSignals) {
+        signalSpots.map { spot ->
+            JSONObject().apply {
+                put("type", "Feature")
+                put("properties", JSONObject().apply {
+                    put("level", spot.signalLevel.name)
+                    put("spotId", spot.id)
+                })
+                put("geometry", JSONObject().apply {
+                    put("type", "Point")
+                    put("coordinates", JSONArray().put(spot.longitude).put(spot.latitude))
+                })
+            }
+        }
+    } else {
+        emptyList()
+    }
+    (style.getSource("bahar_signal_spots_src") as? GeoJsonSource)
+        ?.setGeoJson(wrapFeatures(signalFeatures))
+
     val showTracks = filter == MarineMapFilter.ALL || filter == MarineMapFilter.TRACKS
     val trackFeatures = if (showTracks && trackPoints.size >= 2) {
         val grouped = trackPoints.groupBy { it.trackId }
@@ -1122,10 +1881,54 @@ private fun updateMarineGeoJsonSources(
     (style.getSource("bahar_tracks_src") as? GeoJsonSource)
         ?.setGeoJson(wrapFeatures(trackFeatures))
 
+    // Dashed active route line from boat position through remaining waypoints
+    val remainingTargets = activeRouteState.remainingWaypoints
+    val routeFeatures = mutableListOf<JSONObject>()
+    val routeTargetFeatures = mutableListOf<JSONObject>()
+    if (remainingTargets.isNotEmpty()) {
+        val lineCoords = JSONArray()
+        if (currentFix != null && (currentFix.latitude != 0.0 || currentFix.longitude != 0.0)) {
+            lineCoords.put(JSONArray().put(currentFix.longitude).put(currentFix.latitude))
+        } else if (activeRouteState.currentLegStartLat != null && activeRouteState.currentLegStartLon != null) {
+            lineCoords.put(JSONArray().put(activeRouteState.currentLegStartLon).put(activeRouteState.currentLegStartLat))
+        }
+        for (wp in remainingTargets) {
+            lineCoords.put(JSONArray().put(wp.longitude).put(wp.latitude))
+            routeTargetFeatures.add(
+                JSONObject().apply {
+                    put("type", "Feature")
+                    put("geometry", JSONObject().apply {
+                        put("type", "Point")
+                        put("coordinates", JSONArray().put(wp.longitude).put(wp.latitude))
+                    })
+                }
+            )
+        }
+        if (lineCoords.length() >= 2) {
+            routeFeatures.add(
+                JSONObject().apply {
+                    put("type", "Feature")
+                    put("geometry", JSONObject().apply {
+                        put("type", "LineString")
+                        put("coordinates", lineCoords)
+                    })
+                }
+            )
+        }
+    }
+    (style.getSource("bahar_route_src") as? GeoJsonSource)
+        ?.setGeoJson(wrapFeatures(routeFeatures))
+    (style.getSource("bahar_route_targets_src") as? GeoJsonSource)
+        ?.setGeoJson(wrapFeatures(routeTargetFeatures))
+
+    // Live boat dot + 1 NM (1852 m) heading vector line ahead of the bow
     val boatFeatures = if (currentFix != null && (currentFix.latitude != 0.0 || currentFix.longitude != 0.0)) {
-        val rad = Math.toRadians(boatHeadingDeg.toDouble())
-        val dLat = (180.0 / 111_320.0) * cos(rad)
-        val dLon = (180.0 / (111_320.0 * cos(Math.toRadians(currentFix.latitude)).coerceAtLeast(0.2))) * sin(rad)
+        val (aheadLat, aheadLon) = MarineNavigationMath.projectPoint(
+            lat = currentFix.latitude,
+            lon = currentFix.longitude,
+            bearingDeg = boatHeadingDeg,
+            distanceMeters = MarineNavigationMath.HEADING_VECTOR_METERS
+        )
         listOf(
             JSONObject().apply {
                 put("type", "Feature")
@@ -1140,7 +1943,7 @@ private fun updateMarineGeoJsonSources(
                     put("type", "LineString")
                     put("coordinates", JSONArray()
                         .put(JSONArray().put(currentFix.longitude).put(currentFix.latitude))
-                        .put(JSONArray().put(currentFix.longitude + dLon).put(currentFix.latitude + dLat))
+                        .put(JSONArray().put(aheadLon).put(aheadLat))
                     )
                 })
             }
@@ -1184,3 +1987,105 @@ private fun wrapFeatures(features: List<JSONObject>): String {
 }
 
 private fun emptyFeatureCollection(): String = """{"type":"FeatureCollection","features":[]}"""
+
+private fun findNearestSignalSpot(
+    boatLat: Double,
+    boatLon: Double,
+    signalSpots: List<SignalSpotEntity>,
+    waypoints: List<WaypointEntity>
+): NearestSignalCandidate? {
+    val candidates = mutableListOf<NearestSignalCandidate>()
+
+    for (spot in signalSpots) {
+        val dist = OfflineGpsEngine.distanceMeters(boatLat, boatLon, spot.latitude, spot.longitude)
+        val brg = OfflineGpsEngine.bearingDegrees(boatLat, boatLon, spot.latitude, spot.longitude)
+        val dateStr = SimpleDateFormat("dd/MM HH:mm", Locale.US).format(Date(spot.timestampMs))
+        val detailStr = "إشارة ${spot.signalLevel.labelAr} (${spot.networkType.labelAr}) · رُصدت تلقائياً في $dateStr"
+        candidates.add(
+            NearestSignalCandidate(
+                title = "تغطية ${spot.networkType.labelAr} (${spot.signalLevel.labelAr})",
+                subtitle = "شبكة ${spot.networkType.labelAr}",
+                detail = detailStr,
+                latitude = spot.latitude,
+                longitude = spot.longitude,
+                distanceMeters = dist,
+                bearingDeg = brg,
+                asWaypoint = WaypointEntity(
+                    name = "تغطية ${spot.networkType.labelAr} (${spot.signalLevel.labelAr})",
+                    latitude = spot.latitude,
+                    longitude = spot.longitude,
+                    category = WaypointCategory.SIGNAL_COVERAGE,
+                    notes = detailStr
+                )
+            )
+        )
+    }
+
+    for (wp in waypoints) {
+        if (wp.category == WaypointCategory.SIGNAL_COVERAGE) {
+            val dist = OfflineGpsEngine.distanceMeters(boatLat, boatLon, wp.latitude, wp.longitude)
+            val brg = OfflineGpsEngine.bearingDegrees(boatLat, boatLon, wp.latitude, wp.longitude)
+            candidates.add(
+                NearestSignalCandidate(
+                    title = wp.name,
+                    subtitle = "نقطة اتصال محفوظة",
+                    detail = wp.notes.ifBlank { "نقطة تغطية اتصال محفوظة يدوياً" },
+                    latitude = wp.latitude,
+                    longitude = wp.longitude,
+                    distanceMeters = dist,
+                    bearingDeg = brg,
+                    asWaypoint = wp
+                )
+            )
+        }
+    }
+
+    return candidates.minByOrNull { it.distanceMeters }
+}
+
+private fun createSignalIconBitmap(fillColorInt: Int, barsCount: Int): Bitmap {
+    val size = 56
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = size / 2f
+    val cy = size / 2f
+
+    // Crisp outer border
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, 24f, borderPaint)
+
+    val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = fillColorInt
+        style = Paint.Style.FILL
+    }
+    canvas.drawCircle(cx, cy, 20.5f, bgPaint)
+
+    // Draw cellular signal bars inside the circle
+    val barColor = if (barsCount == 1) android.graphics.Color.parseColor("#1E293B") else android.graphics.Color.WHITE
+    val barPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = barColor
+        style = Paint.Style.FILL
+    }
+    val inactivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = if (barsCount == 1) android.graphics.Color.parseColor("#64748B") else android.graphics.Color.argb(95, 255, 255, 255)
+        style = Paint.Style.FILL
+    }
+
+    val barWidth = 5f
+    val gap = 3.5f
+    val startX = cx - ((3 * barWidth + 2 * gap) / 2f)
+    val baseBottom = cy + 10f
+    val heights = floatArrayOf(8f, 14f, 20f)
+    for (i in 0 until 3) {
+        val left = startX + i * (barWidth + gap)
+        val top = baseBottom - heights[i]
+        val rect = RectF(left, top, left + barWidth, baseBottom)
+        canvas.drawRoundRect(rect, 2f, 2f, if (i < barsCount) barPaint else inactivePaint)
+    }
+
+    return bmp
+}
+

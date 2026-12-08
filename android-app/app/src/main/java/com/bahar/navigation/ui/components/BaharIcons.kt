@@ -355,4 +355,118 @@ object BaharIcons {
             }
         }.build()
     }
+
+    val RouteLine: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharRouteLine",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(21f, 3f)
+                lineTo(3f, 10.53f)
+                verticalLineTo(11.51f)
+                lineTo(9.84f, 14.16f)
+                lineTo(12.48f, 21f)
+                horizontalLineTo(13.46f)
+                lineTo(21f, 3f)
+                close()
+            }
+        }.build()
+    }
+
+    val SmartSparkle: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharSmartSparkle",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(19f, 9f)
+                lineTo(20.25f, 6.25f)
+                lineTo(23f, 5f)
+                lineTo(20.25f, 3.75f)
+                lineTo(19f, 1f)
+                lineTo(17.75f, 3.75f)
+                lineTo(15f, 5f)
+                lineTo(17.75f, 6.25f)
+                lineTo(19f, 9f)
+                close()
+                moveTo(11.5f, 9.5f)
+                lineTo(9f, 4f)
+                lineTo(6.5f, 9.5f)
+                lineTo(1f, 12f)
+                lineTo(6.5f, 14.5f)
+                lineTo(9f, 20f)
+                lineTo(11.5f, 14.5f)
+                lineTo(17f, 12f)
+                lineTo(11.5f, 9.5f)
+                close()
+                moveTo(19f, 15f)
+                lineTo(17.75f, 17.75f)
+                lineTo(15f, 19f)
+                lineTo(17.75f, 20.25f)
+                lineTo(19f, 23f)
+                lineTo(20.25f, 20.25f)
+                lineTo(23f, 19f)
+                lineTo(20.25f, 17.75f)
+                lineTo(19f, 15f)
+                close()
+            }
+        }.build()
+    }
+
+    val FishCatch: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharFishCatch",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 20f)
+                lineTo(12.76f, 17f)
+                curveTo(16.16f, 16.43f, 18.8f, 14.4f, 19.78f, 12f)
+                curveTo(18.8f, 9.6f, 16.16f, 7.57f, 12.76f, 7f)
+                lineTo(12f, 4f)
+                curveTo(10.67f, 5.29f, 9.48f, 6.31f, 8.23f, 7.15f)
+                curveTo(6.5f, 7.67f, 5.13f, 8.79f, 4.18f, 10.35f)
+                lineTo(1.5f, 8f)
+                verticalLineTo(16f)
+                lineTo(4.18f, 13.65f)
+                curveTo(5.13f, 15.21f, 6.5f, 16.33f, 8.23f, 16.85f)
+                curveTo(9.48f, 17.69f, 10.67f, 18.71f, 12f, 20f)
+                close()
+                moveTo(15.5f, 12f)
+                curveTo(14.95f, 12f, 14.5f, 11.55f, 14.5f, 11f)
+                curveTo(14.5f, 10.45f, 14.95f, 10f, 15.5f, 10f)
+                curveTo(16.05f, 10f, 16.5f, 10.45f, 16.5f, 11f)
+                curveTo(16.5f, 11.55f, 16.05f, 12f, 15.5f, 12f)
+                close()
+            }
+        }.build()
+    }
+
+    val CellSignal: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharCellSignal",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(2f, 22f)
+                horizontalLineTo(22f)
+                verticalLineTo(2f)
+                lineTo(2f, 22f)
+                close()
+            }
+        }.build()
+    }
 }

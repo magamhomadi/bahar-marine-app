@@ -1,9 +1,16 @@
 package com.bahar.navigation.ui.components
 
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -11,10 +18,11 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.HorizontalDivider
@@ -25,23 +33,36 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.bahar.navigation.data.MoonSolunarEngine
 import com.bahar.navigation.data.OfflineMarineWeatherCache
 import com.bahar.navigation.location.MarineLocationFix
 import kotlin.math.roundToInt
 
+private enum class GpsLampStatus {
+    STRONG_GREEN,
+    MEDIUM_ORANGE,
+    LOST_OR_WEAK_RED
+}
+
 @Composable
 fun MarineInfoBar(
     currentFix: MarineLocationFix?,
+    isGpsServiceEnabled: Boolean,
+    currentLonForMoon: Double,
     batteryPercent: Int,
     weatherCache: OfflineMarineWeatherCache,
     isSyncingWeather: Boolean,
@@ -63,7 +84,35 @@ fun MarineInfoBar(
         }
     } ?: if (showKmh) "0.0 كم/س" else "0.0 عقدة"
 
-    val gpsDisplay = currentFix?.let { "±${it.accuracyMeters.roundToInt()} م" } ?: "جاري البحث"
+    val gpsLampStatus = when {
+        !isGpsServiceEnabled || currentFix == null || currentFix.accuracyMeters > 50f ->
+            GpsLampStatus.LOST_OR_WEAK_RED
+        currentFix.accuracyMeters <= 20f ->
+            GpsLampStatus.STRONG_GREEN
+        else ->
+            GpsLampStatus.MEDIUM_ORANGE
+    }
+
+    val gpsDisplay = when {
+        !isGpsServiceEnabled -> "مغلق"
+        currentFix == null -> "مفقود"
+        else -> "±${currentFix.accuracyMeters.roundToInt()} م"
+    }
+
+    val gpsValueColor = when (gpsLampStatus) {
+        GpsLampStatus.STRONG_GREEN -> Color(0xFF16A34A)
+        GpsLampStatus.MEDIUM_ORANGE -> Color(0xFFD97706)
+        GpsLampStatus.LOST_OR_WEAK_RED -> MaterialTheme.colorScheme.error
+    }
+
+    val todayMoon = remember(currentLonForMoon, weatherCache.updatedAtEpochMs) {
+        MoonSolunarEngine.calculateForDay(
+            dayOffset = 0,
+            longitudeDeg = currentLonForMoon,
+            weatherCache = weatherCache
+        )
+    }
+
     val windWaveDisplay = "${"%.0f".format(weatherCache.summaryWindKnots)}ع · ${"%.1f".format(weatherCache.summaryWaveMeters)}م"
 
     Surface(
@@ -95,13 +144,40 @@ fun MarineInfoBar(
 
             VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
 
+            // GPS status with blinking circular LED lamp
+            Column(horizontalAlignment = Alignment.Start) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Text(
+                        text = "GPS",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1
+                    )
+                    GpsBlinkingLamp(status = gpsLampStatus)
+                }
+                Text(
+                    text = gpsDisplay,
+                    fontFamily = FontFamily.Monospace,
+                    fontWeight = FontWeight.Bold,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = gpsValueColor,
+                    maxLines = 1
+                )
+            }
+
+            VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
+
             MetricChip(
-                label = "دقة GPS",
-                value = gpsDisplay,
-                valueColor = if (currentFix != null && currentFix.accuracyMeters <= 15f) {
-                    MaterialTheme.colorScheme.tertiary
-                } else {
-                    MaterialTheme.colorScheme.onSurface
+                label = "القمر والمد",
+                value = "${todayMoon.phaseNameAr} ${todayMoon.illuminationPercent}%",
+                valueColor = MaterialTheme.colorScheme.tertiary,
+                onClick = {
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenForecastDialog()
                 }
             )
 
@@ -136,44 +212,43 @@ fun MarineInfoBar(
             onDismissRequest = onDismissForecastDialog,
             title = {
                 Text(
-                    text = "توقعات البحر والمد والجزر (48 ساعة)",
+                    text = "القمر والمد والطقس",
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text(
-                        text = if (weatherCache.updatedAtEpochMs > 0L) {
-                            "آخر تحديث مخزن محلياً لـ (${weatherCache.locationLabel}) — متاح للقراءة في عرض البحر بدون إنترنت."
-                        } else {
-                            "تقدير بحري ابتدائي: اضغط \"تحديث الطقس\" قبل الإبحار عند توفر الإنترنت لحفظ توقعات 48 ساعة."
-                        },
-                        style = MaterialTheme.typography.bodySmall
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 520.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    MoonTideWeatherCard(
+                        longitudeDeg = currentLonForMoon,
+                        weatherCache = weatherCache
                     )
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(weatherCache.nextHighTideLabel, fontWeight = FontWeight.Bold)
-                        Text(weatherCache.nextLowTideLabel, fontWeight = FontWeight.Bold)
-                    }
-
                     HorizontalDivider()
+
+                    Text(
+                        text = if (weatherCache.updatedAtEpochMs > 0L) {
+                            "توقعات 48 ساعة المخزنة محلياً (${weatherCache.locationLabel}) — متاحة أوفلاين:"
+                        } else {
+                            "اضغط \"تحديث الطقس قبل الإبحار\" عند توفر الشبكة لحفظ توقعات 48 ساعة:"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = FontWeight.SemiBold
+                    )
 
                     if (weatherCache.hours48.isEmpty()) {
                         Text(
                             text = "الرياح الحالية: ${"%.1f".format(weatherCache.summaryWindKnots)} عقدة (${weatherCache.summaryWindDirAr}) · الموج: ${"%.1f".format(weatherCache.summaryWaveMeters)} متر",
-                            style = MaterialTheme.typography.bodyMedium
+                            style = MaterialTheme.typography.bodySmall
                         )
                     } else {
-                        LazyColumn(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(max = 260.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            items(weatherCache.hours48.filterIndexed { idx, _ -> idx % 3 == 0 }) { hour ->
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            weatherCache.hours48.filterIndexed { idx, _ -> idx % 3 == 0 }.forEach { hour ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween
@@ -220,10 +295,61 @@ fun MarineInfoBar(
 }
 
 @Composable
+private fun GpsBlinkingLamp(status: GpsLampStatus) {
+    key(status) {
+        val transition = rememberInfiniteTransition(label = "gps_led_lamp")
+        val halfCycleMs = when (status) {
+            GpsLampStatus.STRONG_GREEN -> 750 // 1.5s gentle pulse
+            GpsLampStatus.MEDIUM_ORANGE -> 450 // 0.9s moderate blink
+            GpsLampStatus.LOST_OR_WEAK_RED -> 250 // 0.5s fast clear blink
+        }
+        val minAlpha = when (status) {
+            GpsLampStatus.STRONG_GREEN -> 0.40f
+            GpsLampStatus.MEDIUM_ORANGE -> 0.25f
+            GpsLampStatus.LOST_OR_WEAK_RED -> 0.15f
+        }
+        val lampAlpha by transition.animateFloat(
+            initialValue = 1.0f,
+            targetValue = minAlpha,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = halfCycleMs),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "gps_lamp_alpha"
+        )
+        val lampColor = when (status) {
+            GpsLampStatus.STRONG_GREEN -> Color(0xFF22C55E)
+            GpsLampStatus.MEDIUM_ORANGE -> Color(0xFFF59E0B)
+            GpsLampStatus.LOST_OR_WEAK_RED -> Color(0xFFEF4444)
+        }
+
+        Box(
+            modifier = Modifier.size(14.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(14.dp)
+                    .alpha(lampAlpha * 0.35f)
+                    .clip(CircleShape)
+                    .background(lampColor)
+            )
+            Box(
+                modifier = Modifier
+                    .size(9.dp)
+                    .alpha(lampAlpha)
+                    .clip(CircleShape)
+                    .background(lampColor)
+            )
+        }
+    }
+}
+
+@Composable
 private fun MetricChip(
     label: String,
     value: String,
-    valueColor: androidx.compose.ui.graphics.Color,
+    valueColor: Color,
     onClick: (() -> Unit)? = null
 ) {
     Column(

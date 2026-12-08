@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Update
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -65,4 +66,37 @@ interface TrackDao {
 
     @Query("SELECT * FROM track_points ORDER BY timestampMs ASC LIMIT 1200")
     fun observeAllPoints(): Flow<List<TrackPointEntity>>
+}
+
+@Dao
+interface FishingLogDao {
+    @Query("SELECT * FROM fishing_logs ORDER BY timestampMs DESC")
+    fun observeAll(): Flow<List<FishingLogEntity>>
+
+    @Query("SELECT * FROM fishing_logs ORDER BY timestampMs DESC LIMIT :limit")
+    suspend fun getRecent(limit: Int = 120): List<FishingLogEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: FishingLogEntity): Long
+
+    @Delete
+    suspend fun delete(log: FishingLogEntity)
+}
+
+@Dao
+interface SignalSpotDao {
+    @Query("SELECT * FROM signal_spots ORDER BY timestampMs DESC")
+    fun observeAll(): Flow<List<SignalSpotEntity>>
+
+    @Query("SELECT * FROM signal_spots ORDER BY timestampMs DESC")
+    suspend fun getAll(): List<SignalSpotEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(spot: SignalSpotEntity): Long
+
+    @Update
+    suspend fun update(spot: SignalSpotEntity)
+
+    @Delete
+    suspend fun delete(spot: SignalSpotEntity)
 }

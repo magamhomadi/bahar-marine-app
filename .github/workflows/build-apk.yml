@@ -89,6 +89,7 @@ jobs:
           KEYSTORE_FILE: ${{ github.workspace }}/android-app/release-keystore.jks
           ACTIVATION_SECRET: ${{ secrets.ACTIVATION_SECRET }}
           SUPPORT_WHATSAPP_PHONE: ${{ secrets.SUPPORT_WHATSAPP_PHONE }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
           VERSION_NAME="${{ github.event.inputs.version_name || '1.5.0' }}"
           VERSION_CODE="${{ github.event.inputs.version_code || '16' }}"

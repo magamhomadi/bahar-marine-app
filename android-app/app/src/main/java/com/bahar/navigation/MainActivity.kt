@@ -48,8 +48,10 @@ import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -77,18 +79,33 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import com.bahar.navigation.ai.FishingScoringEngine
+import com.bahar.navigation.ai.GeminiMarineAdvisor
+import com.bahar.navigation.ai.OfflineAiRecommendation
 import com.bahar.navigation.audio.VoiceNoteRecorder
 import com.bahar.navigation.data.MarineEnvironmentRepository
 import com.bahar.navigation.data.local.AppDatabase
+import com.bahar.navigation.data.local.CatchAbundance
+import com.bahar.navigation.data.local.FishingLogEntity
+import com.bahar.navigation.data.local.FishingMethod
+import com.bahar.navigation.data.local.SignalSpotEntity
 import com.bahar.navigation.data.local.WaypointCategory
 import com.bahar.navigation.data.local.WaypointEntity
 import com.bahar.navigation.license.SubscriptionManager
+import com.bahar.navigation.location.ActiveFamilySafetyTrip
+import com.bahar.navigation.location.ActiveNavigationHolder
 import com.bahar.navigation.location.CompassReading
+import com.bahar.navigation.location.FamilyContact
+import com.bahar.navigation.location.FamilySafetyManager
+import com.bahar.navigation.location.FamilySafetyProfile
 import com.bahar.navigation.location.HazardProximityAlert
 import com.bahar.navigation.location.HazardProximityMonitor
 import com.bahar.navigation.location.MarineCompassEngine
 import com.bahar.navigation.location.MarineLocationFix
+import com.bahar.navigation.location.NavigationBannerAlert
+import com.bahar.navigation.location.NavigationSafetyAlertManager
 import com.bahar.navigation.location.OfflineGpsEngine
+import com.bahar.navigation.location.SignalMonitorEngine
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
 import com.bahar.navigation.maps.MapLibreNetworkConfig
 import com.bahar.navigation.maps.OfflineMapManager
@@ -97,8 +114,13 @@ import com.bahar.navigation.nearby.NearbyBoatShareManager
 import com.bahar.navigation.nearby.SharedMarinePacket
 import com.bahar.navigation.service.TrackRecordingService
 import com.bahar.navigation.ui.components.BaharIcons
+import com.bahar.navigation.ui.components.FamilyMessageDispatchDialog
+import com.bahar.navigation.ui.components.FamilySafetySettingsDialog
 import com.bahar.navigation.ui.components.MapDownloadSettingsDialog
 import com.bahar.navigation.ui.components.NearbyShareDialog
+import com.bahar.navigation.ui.components.QuickCatchLogDialog
+import com.bahar.navigation.ui.components.SmartMarineAdvisorSheet
+import com.bahar.navigation.ui.components.TripSetupDialog
 import com.bahar.navigation.ui.components.UpgradeGateDialog
 import com.bahar.navigation.ui.screens.CompassNavigationScreen
 import com.bahar.navigation.ui.screens.MapLibreScreen
@@ -107,6 +129,7 @@ import com.bahar.navigation.ui.screens.OfflineMapsScreen
 import com.bahar.navigation.ui.theme.BaharTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.util.Calendar
 
 enum class BaharViewMode(val labelAr: String) {
     MAP("الخريطة"),
@@ -126,10 +149,14 @@ class MainActivity : ComponentActivity() {
         val gpsEngine = OfflineGpsEngine(this)
         val compassEngine = MarineCompassEngine(this)
         val hazardMonitor = HazardProximityMonitor(this)
+        val safetyAlertManager = NavigationSafetyAlertManager(this)
         val offlineMapManager = OfflineMapManager(this)
         val autoCacheManager = AutoOfflineCoastalCacheManager(this)
         val environmentRepo = MarineEnvironmentRepository(this)
         val voiceRecorder = VoiceNoteRecorder(this)
+        val geminiAdvisor = GeminiMarineAdvisor(this)
+        val signalMonitor = SignalMonitorEngine(this)
+        val familySafetyManager = FamilySafetyManager(this)
 
         setContent {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -139,10 +166,14 @@ class MainActivity : ComponentActivity() {
                     gpsEngine = gpsEngine,
                     compassEngine = compassEngine,
                     hazardMonitor = hazardMonitor,
+                    safetyAlertManager = safetyAlertManager,
                     offlineMapManager = offlineMapManager,
                     autoCacheManager = autoCacheManager,
                     environmentRepo = environmentRepo,
                     voiceRecorder = voiceRecorder,
+                    geminiAdvisor = geminiAdvisor,
+                    signalMonitor = signalMonitor,
+                    familySafetyManager = familySafetyManager,
                     onStartTrackService = { title ->
                         val intent = Intent(this, TrackRecordingService::class.java).apply {
                             action = TrackRecordingService.ACTION_START
@@ -174,10 +205,14 @@ private fun BaharRootApp(
     gpsEngine: OfflineGpsEngine,
     compassEngine: MarineCompassEngine,
     hazardMonitor: HazardProximityMonitor,
+    safetyAlertManager: NavigationSafetyAlertManager,
     offlineMapManager: OfflineMapManager,
     autoCacheManager: AutoOfflineCoastalCacheManager,
     environmentRepo: MarineEnvironmentRepository,
     voiceRecorder: VoiceNoteRecorder,
+    geminiAdvisor: GeminiMarineAdvisor,
+    signalMonitor: SignalMonitorEngine,
+    familySafetyManager: FamilySafetyManager,
     onStartTrackService: (String) -> Unit,
     onStopTrackService: () -> Unit
 ) {
@@ -200,6 +235,11 @@ private fun BaharRootApp(
     var showForecastDialog by remember { mutableStateOf(false) }
     var showNearbyShareDialog by remember { mutableStateOf(false) }
     var showSosConfirmDialog by remember { mutableStateOf(false) }
+    var showTripSetupDialog by remember { mutableStateOf(false) }
+    var showQuickCatchDialog by remember { mutableStateOf(false) }
+    var showSmartAdvisorSheet by remember { mutableStateOf(false) }
+    var isLoadingGemini by remember { mutableStateOf(false) }
+    var geminiError by remember { mutableStateOf<String?>(null) }
     var isFirstRunMapPrompt by remember { mutableStateOf(autoCacheManager.shouldShowFirstRunMapPrompt()) }
     var showMapDownloadSettingsDialog by remember { mutableStateOf(autoCacheManager.shouldShowFirstRunMapPrompt()) }
     var preselectedShareWaypoint by remember { mutableStateOf<WaypointEntity?>(null) }
@@ -207,15 +247,35 @@ private fun BaharRootApp(
     var targetWaypoint by remember { mutableStateOf<WaypointEntity?>(null) }
     var upgradeGateFeature by remember { mutableStateOf<String?>(null) }
     var activeHazardAlert by remember { mutableStateOf<HazardProximityAlert?>(null) }
+    var navigationBannerAlert by remember { mutableStateOf<NavigationBannerAlert?>(null) }
+    var offlineAiRec by remember { mutableStateOf<OfflineAiRecommendation?>(null) }
+
+    var wasMovingDuringTrip by remember { mutableStateOf(false) }
+    var hasOfferedStopCatchPrompt by remember { mutableStateOf(false) }
+
+    val familyProfile by familySafetyManager.profile.collectAsState()
+    val activeSafetyTrip by familySafetyManager.safetyTrip.collectAsState()
+
+    var showFamilySafetySettingsDialog by remember { mutableStateOf(false) }
+    var showFamilyMessageDispatchDialog by remember { mutableStateOf(false) }
+    var familyDispatchTitle by remember { mutableStateOf("") }
+    var familyDispatchSubtitle by remember { mutableStateOf("") }
+    var familyDispatchMessage by remember { mutableStateOf("") }
+    var familyDispatchType by remember { mutableIntStateOf(0) }
 
     val subState by subscriptionManager.state.collectAsState()
     val waypoints by db.waypointDao().observeAll().collectAsState(initial = emptyList())
     val marineZones by db.marineZoneDao().observeAll().collectAsState(initial = emptyList())
     val trackPoints by db.trackDao().observeAllPoints().collectAsState(initial = emptyList())
+    val fishingLogs by db.fishingLogDao().observeAll().collectAsState(initial = emptyList())
     val weatherCache by environmentRepo.weatherCache.collectAsState()
     val activeChartName by offlineMapManager.activeChartFileName.collectAsState()
     val activeChartRevision by offlineMapManager.chartRevision.collectAsState()
     val autoCacheState by autoCacheManager.state.collectAsState()
+    val activeRouteState by ActiveNavigationHolder.routeState.collectAsState()
+    val activeTripConfig by ActiveNavigationHolder.tripConfig.collectAsState()
+    val navigationMetrics by ActiveNavigationHolder.liveMetrics.collectAsState()
+    val cachedGeminiAdvice by geminiAdvisor.cachedAdvice.collectAsState()
 
     val (initialAnchorLat, initialAnchorLon) = remember {
         gpsEngine.getLastSavedAnchorOrDefault()
@@ -331,6 +391,7 @@ private fun BaharRootApp(
         } else {
             gpsEngine.observeMarineLocation().collect { fix ->
                 currentFix = fix
+                ActiveNavigationHolder.updateLiveLocation(fix)
             }
         }
     }
@@ -347,12 +408,97 @@ private fun BaharRootApp(
         }
     }
 
+    // Evaluate Route Arrival (<100m), Off-Course (>150m), and Reef notifications
+    LaunchedEffect(navigationMetrics, activeHazardAlert) {
+        navigationBannerAlert = safetyAlertManager.evaluateAndNotify(
+            metrics = navigationMetrics,
+            hazardAlert = activeHazardAlert
+        )
+    }
+
+    // Keep On-Device Offline AI spot & best-hour scoring continuously updated
+    LaunchedEffect(
+        activeTripConfig,
+        currentFix?.latitude,
+        currentFix?.longitude,
+        weatherCache,
+        fishingLogs,
+        marineZones,
+        waypoints
+    ) {
+        val boatLat = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude
+            ?: initialAnchorLat
+        val boatLon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
+            ?: initialAnchorLon
+        offlineAiRec = FishingScoringEngine.evaluateOffline(
+            targetSpecies = activeTripConfig.targetSpecies,
+            preferredMethod = activeTripConfig.preferredMethod,
+            boatLat = boatLat,
+            boatLon = boatLon,
+            weather = weatherCache,
+            logs = fishingLogs,
+            zones = marineZones,
+            waypoints = waypoints
+        )
+    }
+
+    // Prompt quick 2-tap catch logging automatically when the boat slows to a stop during an active trip
+    LaunchedEffect(activeTripConfig.isActive, currentFix?.speedKnots) {
+        val fix = currentFix ?: return@LaunchedEffect
+        if (!activeTripConfig.isActive) {
+            wasMovingDuringTrip = false
+            hasOfferedStopCatchPrompt = false
+            return@LaunchedEffect
+        }
+        if (fix.speedKnots >= 2.2) {
+            wasMovingDuringTrip = true
+            hasOfferedStopCatchPrompt = false
+        } else if (wasMovingDuringTrip && fix.speedKnots < 0.7 && !hasOfferedStopCatchPrompt) {
+            hasOfferedStopCatchPrompt = true
+            val result = snackbarHostState.showSnackbar(
+                message = "توقف القارب — هل تريد تسجيل حصيلة الصيد الآن؟",
+                actionLabel = "تسجيل الحصيلة",
+                duration = SnackbarDuration.Long
+            )
+            if (result == SnackbarResult.ActionPerformed) {
+                showQuickCatchDialog = true
+            }
+        }
+    }
+
     val boatHeadingDeg = MarineCompassEngine.resolveBoatHeadingDeg(
         compassAzimuthDeg = compassReading.azimuthDeg,
         gpsBearingDeg = currentFix?.bearingDeg,
         speedKnots = currentFix?.speedKnots ?: 0.0,
         hasCompassHardware = compassReading.hasCompassHardware
     )
+
+    fun startRouteOnMap(wp: WaypointEntity, switchToMap: Boolean = true) {
+        safetyAlertManager.resetArrivalForNewRoute()
+        targetWaypoint = wp
+        ActiveNavigationHolder.startSingleRoute(
+            target = wp,
+            boatLat = currentFix?.latitude,
+            boatLon = currentFix?.longitude
+        )
+        if (switchToMap) {
+            activeView = BaharViewMode.MAP
+        }
+    }
+
+    fun addWaypointToActiveRoute(wp: WaypointEntity) {
+        ActiveNavigationHolder.addWaypointToRoute(
+            target = wp,
+            boatLat = currentFix?.latitude,
+            boatLon = currentFix?.longitude
+        )
+        if (targetWaypoint == null) {
+            targetWaypoint = wp
+        }
+        scope.launch {
+            snackbarHostState.showSnackbar("تمت إضافة \"${wp.name}\" إلى خط المسار")
+        }
+    }
 
     fun saveWaypointNow(category: WaypointCategory, attachedVoicePath: String? = null) {
         scope.launch {
@@ -384,10 +530,44 @@ private fun BaharRootApp(
         }
     }
 
+    fun saveCatchLogNow(
+        species: String,
+        method: FishingMethod,
+        abundance: CatchAbundance,
+        spotName: String
+    ) {
+        scope.launch {
+            val lat = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude
+                ?: initialAnchorLat
+            val lon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
+                ?: initialAnchorLon
+            val nowHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+            val currentTide = weatherCache.hours48.firstOrNull()?.tidePhaseLabel
+                ?: weatherCache.nextHighTideLabel
+
+            db.fishingLogDao().insert(
+                FishingLogEntity(
+                    spotName = spotName,
+                    latitude = lat,
+                    longitude = lon,
+                    fishSpecies = species,
+                    method = method,
+                    abundance = abundance,
+                    hourOfDay = nowHour,
+                    windKnots = weatherCache.summaryWindKnots,
+                    waveMeters = weatherCache.summaryWaveMeters,
+                    tideLabel = currentTide
+                )
+            )
+            showQuickCatchDialog = false
+            snackbarHostState.showSnackbar("تم تسجيل حصيلة ($species · ${abundance.labelAr}) في السجل ✓")
+        }
+    }
+
     fun handleReturnToPortOrSetPort() {
         val port = homePortWaypoint
         if (port != null) {
-            targetWaypoint = port
+            startRouteOnMap(port, switchToMap = false)
             activeView = BaharViewMode.COMPASS
         } else {
             saveWaypointNow(WaypointCategory.HOME_PORT)
@@ -416,9 +596,42 @@ private fun BaharRootApp(
         } else if (isRecordingTrack) {
             onStopTrackService()
             isRecordingTrack = false
+            showQuickCatchDialog = true
         } else {
-            onStartTrackService("رحلة صيد ${waypoints.size + 1}")
+            onStartTrackService("رحلة ${activeTripConfig.targetSpecies}")
             isRecordingTrack = true
+        }
+    }
+
+    fun requestGeminiAdvice() {
+        scope.launch {
+            isLoadingGemini = true
+            geminiError = null
+            val lat = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude
+                ?: initialAnchorLat
+            val lon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
+                ?: initialAnchorLon
+            val rec = offlineAiRec ?: FishingScoringEngine.evaluateOffline(
+                targetSpecies = activeTripConfig.targetSpecies,
+                preferredMethod = activeTripConfig.preferredMethod,
+                boatLat = lat,
+                boatLon = lon,
+                weather = weatherCache,
+                logs = fishingLogs,
+                zones = marineZones,
+                waypoints = waypoints
+            )
+            geminiAdvisor.requestSmartAdvice(
+                tripConfig = activeTripConfig,
+                weather = weatherCache,
+                offlineRec = rec,
+                recentLogs = fishingLogs,
+                boatLat = lat,
+                boatLon = lon
+            ).onFailure { err ->
+                geminiError = err.message ?: "تعذر الاتصال بـ Gemini في البحر — راجع التحليل المحلي والمحفوظ"
+            }
+            isLoadingGemini = false
         }
     }
 
@@ -444,7 +657,21 @@ private fun BaharRootApp(
                         )
                     },
                     actions = {
-                        // 1. توصيل بقارب بلوتوث / واي فاي
+                        // 1. المستشار البحري الذكي (AI + محلي أوفلاين)
+                        IconButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showSmartAdvisorSheet = true
+                            }
+                        ) {
+                            Icon(
+                                imageVector = BaharIcons.SmartSparkle,
+                                contentDescription = "المستشار البحري الذكي",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        // 2. توصيل بقارب بلوتوث / واي فاي
                         IconButton(
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -468,7 +695,7 @@ private fun BaharRootApp(
                             }
                         }
 
-                        // 2. فلترة النقاط
+                        // 3. فلترة النقاط
                         Box {
                             IconButton(onClick = { showFilterDropdown = true }) {
                                 Icon(
@@ -503,7 +730,7 @@ private fun BaharRootApp(
                             }
                         }
 
-                        // 3. قائمة المزيد (الوضع النهاري/الليلي، الطقس، الاشتراك، تسجيل المسار)
+                        // 4. قائمة المزيد (الرحلة، سجل الصيد، الخريطة الأوفلاين، الوضع الليلي، الطقس، المسار، الاشتراك)
                         Box {
                             IconButton(onClick = { showMoreDropdown = true }) {
                                 Icon(
@@ -515,6 +742,42 @@ private fun BaharRootApp(
                                 expanded = showMoreDropdown,
                                 onDismissRequest = { showMoreDropdown = false }
                             ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (activeTripConfig.isActive) "إعدادات رحلة الصيد الجارية" else "بدء رحلة صيد جديدة",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreDropdown = false
+                                        showTripSetupDialog = true
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "تسجيل حصيلة الصيد (بضغطتين)",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreDropdown = false
+                                        showQuickCatchDialog = true
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = { Text("المستشار البحري الذكي (أوفلاين + Gemini)") },
+                                    onClick = {
+                                        showMoreDropdown = false
+                                        showSmartAdvisorSheet = true
+                                    }
+                                )
+
+                                HorizontalDivider()
+
                                 DropdownMenuItem(
                                     text = {
                                         Text(
@@ -650,6 +913,11 @@ private fun BaharRootApp(
                         autoCacheManager = autoCacheManager,
                         autoCacheState = autoCacheState,
                         activeHazardAlert = activeHazardAlert,
+                        activeRouteState = activeRouteState,
+                        navigationMetrics = navigationMetrics,
+                        navigationBannerAlert = navigationBannerAlert,
+                        recommendedSpots = offlineAiRec?.topSpots.orEmpty(),
+                        activeTripConfig = activeTripConfig,
                         incomingSosAlert = nearbyState.lastIncomingSos,
                         isRecordingTrack = isRecordingTrack,
                         isRecordingVoice = isRecordingVoice,
@@ -695,21 +963,44 @@ private fun BaharRootApp(
                             }
                         },
                         onNavigateToWaypoint = { wp ->
-                            targetWaypoint = wp
+                            startRouteOnMap(wp, switchToMap = false)
                             activeView = BaharViewMode.COMPASS
                         },
+                        onStartRouteToWaypoint = { wp ->
+                            startRouteOnMap(wp, switchToMap = true)
+                        },
+                        onAddWaypointToRoute = { wp ->
+                            addWaypointToActiveRoute(wp)
+                        },
+                        onAdvanceRouteLeg = {
+                            val advanced = ActiveNavigationHolder.advanceToNextLegOrFinish(
+                                boatLat = currentFix?.latitude,
+                                boatLon = currentFix?.longitude
+                            )
+                            if (advanced) {
+                                targetWaypoint = ActiveNavigationHolder.routeState.value.currentTarget
+                            }
+                        },
+                        onClearRoute = {
+                            ActiveNavigationHolder.clearRoute()
+                            targetWaypoint = null
+                        },
+                        onOpenTripSetup = { showTripSetupDialog = true },
+                        onOpenQuickCatchLog = { showQuickCatchDialog = true },
+                        onOpenSmartAdvisor = { showSmartAdvisorSheet = true },
                         onShareWaypoint = { wp ->
                             preselectedShareWaypoint = wp
                             showNearbyShareDialog = true
                         },
                         onNavigateToSos = { sos ->
-                            targetWaypoint = WaypointEntity(
+                            val sosWp = WaypointEntity(
                                 name = "استغاثة: ${sos.senderBoat}",
                                 latitude = sos.latitude,
                                 longitude = sos.longitude,
                                 category = WaypointCategory.HAZARD_REEF,
                                 notes = sos.notes
                             )
+                            startRouteOnMap(sosWp, switchToMap = false)
                             nearbyManager.dismissSosBanner()
                             activeView = BaharViewMode.COMPASS
                         },
@@ -719,7 +1010,7 @@ private fun BaharRootApp(
                     BaharViewMode.COMPASS -> CompassNavigationScreen(
                         currentFix = currentFix,
                         compassReading = compassReading,
-                        targetWaypoint = targetWaypoint,
+                        targetWaypoint = targetWaypoint ?: activeRouteState.currentTarget,
                         homePortWaypoint = homePortWaypoint,
                         onNavigateToPort = { handleReturnToPortOrSetPort() },
                         onSwitchToMap = { activeView = BaharViewMode.MAP }
@@ -796,6 +1087,40 @@ private fun BaharRootApp(
                             }
                         }
 
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = { showTripSetupDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 46.dp)
+                                ) {
+                                    Text(
+                                        text = if (activeTripConfig.isActive) "إعدادات الرحلة" else "بدء رحلة صيد",
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                                Button(
+                                    onClick = { showQuickCatchDialog = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 46.dp)
+                                ) {
+                                    Text(
+                                        text = "تسجيل حصيلة الصيد",
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
                         if (waypoints.isEmpty()) {
                             item {
                                 Card(
@@ -857,16 +1182,28 @@ private fun BaharRootApp(
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
-                                        Button(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                targetWaypoint = wp
-                                                activeView = BaharViewMode.COMPASS
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                            modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                                        ) {
-                                            Text("بوصلة", maxLines = 1)
+                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    startRouteOnMap(wp, switchToMap = true)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                                            ) {
+                                                Text("مسار", maxLines = 1)
+                                            }
+                                            Button(
+                                                onClick = {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                    startRouteOnMap(wp, switchToMap = false)
+                                                    activeView = BaharViewMode.COMPASS
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
+                                            ) {
+                                                Text("بوصلة", maxLines = 1)
+                                            }
                                         }
                                     }
 
@@ -923,6 +1260,124 @@ private fun BaharRootApp(
                     }
                 }
             }
+        }
+
+        if (showTripSetupDialog) {
+            TripSetupDialog(
+                initialSpecies = activeTripConfig.targetSpecies,
+                initialMethod = activeTripConfig.preferredMethod,
+                isTripActive = activeTripConfig.isActive,
+                isRecordingTrack = isRecordingTrack,
+                familyProfile = familyProfile,
+                activeSafetyTrip = activeSafetyTrip,
+                defaultDestinationHint = navigationMetrics?.targetName ?: "منطقة الصيد",
+                onOpenFamilySettings = { showFamilySafetySettingsDialog = true },
+                onStartTrip = { species, method, alsoStartTrack, notifyFamily, destination, expectedReturnMs ->
+                    ActiveNavigationHolder.startTrip(species, method)
+                    showTripSetupDialog = false
+                    if (alsoStartTrack && !isRecordingTrack) {
+                        if (subscriptionManager.canRecordLongTracks()) {
+                            onStartTrackService("رحلة $species")
+                            isRecordingTrack = true
+                        }
+                    }
+                    val boatLat = currentFix?.latitude ?: initialAnchorLat
+                    val boatLon = currentFix?.longitude ?: initialAnchorLon
+                    familySafetyManager.startSafetyTrip(
+                        notifyFamilyEnabled = notifyFamily,
+                        destinationLabel = destination,
+                        lat = boatLat,
+                        lon = boatLon,
+                        departureTimeMs = System.currentTimeMillis(),
+                        expectedReturnTimeMs = expectedReturnMs
+                    )
+                    if (notifyFamily && familyProfile.isConfigured) {
+                        val msg = familySafetyManager.buildDepartureMessage(
+                            destinationLabel = destination,
+                            lat = boatLat,
+                            lon = boatLon,
+                            departureTimeMs = System.currentTimeMillis(),
+                            expectedReturnTimeMs = expectedReturnMs
+                        )
+                        familyDispatchTitle = "إشعار إبحار للأهل"
+                        familyDispatchSubtitle = "تم تجهيز رسالة تفاصيل خط سير الرحلة لإرسالها عبر الواتساب أو SMS."
+                        familyDispatchMessage = msg
+                        familyDispatchType = 0
+                        showFamilyMessageDispatchDialog = true
+                    }
+                    scope.launch {
+                        snackbarHostState.showSnackbar("بدأت رحلة الصيد: $species (${method.labelAr}) ✓")
+                    }
+                },
+                onArrivedSafely = {
+                    val safeMsg = familySafetyManager.buildSafeReturnMessage()
+                    familySafetyManager.queuePendingSafeReturn(safeMsg)
+                    familySafetyManager.completeSafeReturnAndClear()
+                    ActiveNavigationHolder.endTrip()
+                    if (signalMonitor.hasAnyMessagingCoverage()) {
+                        familyDispatchTitle = "طمأنة الأهل (وصلت بسلام)"
+                        familyDispatchSubtitle = "تم إثبات الوصول بسلام. اختر طريقة الإرسال للأهل:"
+                        familyDispatchMessage = safeMsg
+                        familyDispatchType = 1
+                        showFamilyMessageDispatchDialog = true
+                    } else {
+                        scope.launch {
+                            snackbarHostState.showSnackbar("تم حفظ رسالة \"وصلت بسلام\" — سيتم إرسالها فور توفر تغطية الشبكة ✓")
+                        }
+                    }
+                },
+                onEndTrip = {
+                    ActiveNavigationHolder.endTrip()
+                    showQuickCatchDialog = true
+                },
+                onDismiss = { showTripSetupDialog = false }
+            )
+        }
+
+        if (showQuickCatchDialog) {
+            QuickCatchLogDialog(
+                initialSpecies = activeTripConfig.targetSpecies,
+                initialMethod = activeTripConfig.preferredMethod,
+                spotNameHint = navigationMetrics?.targetName ?: "موقع صيد (${activeTripConfig.targetSpecies})",
+                onSaveCatch = { species, method, abundance, spotName ->
+                    saveCatchLogNow(species, method, abundance, spotName)
+                },
+                onDismiss = { showQuickCatchDialog = false }
+            )
+        }
+
+        if (showSmartAdvisorSheet) {
+            SmartMarineAdvisorSheet(
+                tripConfig = activeTripConfig,
+                offlineRec = offlineAiRec,
+                cachedGeminiAdvice = cachedGeminiAdvice,
+                recentLogs = fishingLogs,
+                isLoadingGemini = isLoadingGemini,
+                geminiError = geminiError,
+                onRefreshGeminiAdvice = { requestGeminiAdvice() },
+                onNavigateToSpot = { spot ->
+                    showSmartAdvisorSheet = false
+                    startRouteOnMap(
+                        WaypointEntity(
+                            name = spot.name,
+                            latitude = spot.latitude,
+                            longitude = spot.longitude,
+                            category = WaypointCategory.FISHING_SPOT,
+                            notes = spot.reasonAr
+                        ),
+                        switchToMap = true
+                    )
+                },
+                onOpenTripSetup = {
+                    showSmartAdvisorSheet = false
+                    showTripSetupDialog = true
+                },
+                onOpenQuickCatchLog = {
+                    showSmartAdvisorSheet = false
+                    showQuickCatchDialog = true
+                },
+                onDismiss = { showSmartAdvisorSheet = false }
+            )
         }
 
         if (showSosConfirmDialog) {
@@ -1069,7 +1524,7 @@ private fun BaharRootApp(
                 savedWaypoints = waypoints,
                 preselectedWaypoint = preselectedShareWaypoint,
                 onNavigateToPacket = { pkt ->
-                    targetWaypoint = WaypointEntity(
+                    val pktWp = WaypointEntity(
                         name = pkt.title,
                         latitude = pkt.latitude,
                         longitude = pkt.longitude,
@@ -1077,6 +1532,7 @@ private fun BaharRootApp(
                         notes = pkt.notes
                     )
                     showNearbyShareDialog = false
+                    startRouteOnMap(pktWp, switchToMap = false)
                     activeView = BaharViewMode.COMPASS
                 },
                 onDismiss = { showNearbyShareDialog = false }
@@ -1099,6 +1555,40 @@ private fun BaharRootApp(
                 onDismiss = {
                     showMapDownloadSettingsDialog = false
                     isFirstRunMapPrompt = false
+                }
+            )
+        }
+
+        if (showFamilySafetySettingsDialog) {
+            FamilySafetySettingsDialog(
+                initialProfile = familyProfile,
+                onSaveProfile = { name, contacts ->
+                    familySafetyManager.saveProfile(name, contacts)
+                    scope.launch { snackbarHostState.showSnackbar("تم حفظ إعدادات أهل الصياد بنجاح ✓") }
+                },
+                onDismiss = { showFamilySafetySettingsDialog = false }
+            )
+        }
+
+        if (showFamilyMessageDispatchDialog) {
+            FamilyMessageDispatchDialog(
+                title = familyDispatchTitle,
+                subtitle = familyDispatchSubtitle,
+                messageText = familyDispatchMessage,
+                profile = familyProfile,
+                onEditContacts = {
+                    showFamilyMessageDispatchDialog = false
+                    showFamilySafetySettingsDialog = true
+                },
+                onMarkSentOrDone = {
+                    if (familyDispatchType == 1) {
+                        familySafetyManager.completeSafeReturnAndClear()
+                    }
+                    showFamilyMessageDispatchDialog = false
+                    scope.launch { snackbarHostState.showSnackbar("تم إرسال الإشعار بنجاح ✓") }
+                },
+                onDismiss = {
+                    showFamilyMessageDispatchDialog = false
                 }
             )
         }

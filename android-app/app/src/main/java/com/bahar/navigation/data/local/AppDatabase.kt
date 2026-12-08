@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 class MarineConverters {
     @TypeConverter
@@ -21,6 +23,34 @@ class MarineConverters {
     @TypeConverter
     fun toZoneType(value: String): MarineZoneType =
         runCatching { MarineZoneType.valueOf(value) }.getOrDefault(MarineZoneType.FISHING_HOTSPOT)
+
+    @TypeConverter
+    fun fromFishingMethod(value: FishingMethod): String = value.name
+
+    @TypeConverter
+    fun toFishingMethod(value: String): FishingMethod =
+        runCatching { FishingMethod.valueOf(value) }.getOrDefault(FishingMethod.HAND_LINE)
+
+    @TypeConverter
+    fun fromCatchAbundance(value: CatchAbundance): String = value.name
+
+    @TypeConverter
+    fun toCatchAbundance(value: String): CatchAbundance =
+        runCatching { CatchAbundance.valueOf(value) }.getOrDefault(CatchAbundance.MEDIUM)
+
+    @TypeConverter
+    fun fromSignalLevel(value: SignalLevel): String = value.name
+
+    @TypeConverter
+    fun toSignalLevel(value: String): SignalLevel =
+        runCatching { SignalLevel.valueOf(value) }.getOrDefault(SignalLevel.WEAK)
+
+    @TypeConverter
+    fun fromCellularNetworkType(value: CellularNetworkType): String = value.name
+
+    @TypeConverter
+    fun toCellularNetworkType(value: String): CellularNetworkType =
+        runCatching { CellularNetworkType.valueOf(value) }.getOrDefault(CellularNetworkType.UNKNOWN)
 }
 
 @Database(
@@ -28,9 +58,11 @@ class MarineConverters {
         WaypointEntity::class,
         MarineZoneEntity::class,
         TrackEntity::class,
-        TrackPointEntity::class
+        TrackPointEntity::class,
+        FishingLogEntity::class,
+        SignalSpotEntity::class
     ],
-    version = 2,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(MarineConverters::class)
@@ -38,10 +70,53 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun waypointDao(): WaypointDao
     abstract fun marineZoneDao(): MarineZoneDao
     abstract fun trackDao(): TrackDao
+    abstract fun fishingLogDao(): FishingLogDao
+    abstract fun signalSpotDao(): SignalSpotDao
 
     companion object {
         @Volatile
         private var INSTANCE: AppDatabase? = null
+
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `fishing_logs` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `spotName` TEXT NOT NULL,
+                        `latitude` REAL NOT NULL,
+                        `longitude` REAL NOT NULL,
+                        `fishSpecies` TEXT NOT NULL,
+                        `method` TEXT NOT NULL,
+                        `abundance` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL,
+                        `hourOfDay` INTEGER NOT NULL,
+                        `windKnots` REAL NOT NULL,
+                        `waveMeters` REAL NOT NULL,
+                        `tideLabel` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `signal_spots` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `latitude` REAL NOT NULL,
+                        `longitude` REAL NOT NULL,
+                        `signalLevel` TEXT NOT NULL,
+                        `networkType` TEXT NOT NULL,
+                        `timestampMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
 
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
@@ -50,6 +125,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "bahar_offline_nav.db"
                 )
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }
