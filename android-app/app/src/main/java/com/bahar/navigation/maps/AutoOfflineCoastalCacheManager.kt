@@ -116,12 +116,13 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                     }
 
                     matchingAuto.getStatus(object : OfflineRegion.OfflineRegionStatusCallback {
-                        override fun onStatus(status: OfflineRegionStatus) {
-                            val reallyComplete = status.isComplete &&
+                        override fun onStatus(status: OfflineRegionStatus?) {
+                            val reallyComplete = status != null &&
+                                status.isComplete &&
                                 status.requiredResourceCount > 0L &&
                                 status.completedResourceCount >= status.requiredResourceCount &&
                                 status.completedResourceSize > MIN_VALID_CACHE_BYTES
-                            if (reallyComplete) {
+                            if (reallyComplete && status != null) {
                                 verifiedExistingCache = true
                                 val mb = status.completedResourceSize / (1024f * 1024f)
                                 _state.value = AutoCacheUiState(
@@ -136,7 +137,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                             }
                         }
 
-                        override fun onError(error: String) {
+                        override fun onError(error: String?) {
                             verifiedExistingCache = false
                             _state.value = AutoCacheUiState()
                         }
