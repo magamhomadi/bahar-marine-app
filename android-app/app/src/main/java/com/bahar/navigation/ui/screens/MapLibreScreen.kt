@@ -1,7 +1,11 @@
 package com.bahar.navigation.ui.screens
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -10,16 +14,27 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Explore
+import androidx.compose.material.icons.filled.MyLocation
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.SmallFloatingActionButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -29,6 +44,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -39,12 +55,18 @@ import com.bahar.navigation.data.local.WaypointCategory
 import com.bahar.navigation.data.local.WaypointEntity
 import com.bahar.navigation.location.HazardProximityAlert
 import com.bahar.navigation.location.MarineLocationFix
+import com.bahar.navigation.location.OfflineGpsEngine
+import com.bahar.navigation.maps.AutoCacheStage
+import com.bahar.navigation.maps.AutoCacheUiState
+import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
+import com.bahar.navigation.nearby.SharedMarinePacket
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.MapLibre
 import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
 import org.maplibre.android.style.layers.CircleLayer
@@ -52,7 +74,10 @@ import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
+import org.maplibre.android.style.layers.RasterLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import org.maplibre.android.style.sources.RasterSource
+import org.maplibre.android.style.sources.TileSet
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -60,10 +85,15 @@ import kotlin.math.sin
 
 enum class MarineMapFilter(val labelAr: String) {
     ALL("الكل"),
-    FISHING("مناطق الصيد"),
+    FISHING("أماكن الصيد"),
     DANGER("المناطق الخطرة"),
     SIGNAL("نقاط الاتصال"),
     TRACKS("مساراتي")
+}
+
+sealed class SelectedMapPoint {
+    data class SavedWaypoint(val waypoint: WaypointEntity) : SelectedMapPoint()
+    data class RemoteOrSeedZone(val zone: MarineZoneEntity) : SelectedMapPoint()
 }
 
 @Composable
@@ -73,25 +103,31 @@ fun MapLibreScreen(
     waypoints: List<WaypointEntity>,
     marineZones: List<MarineZoneEntity>,
     trackPoints: List<TrackPointEntity>,
+    activeFilter: MarineMapFilter,
+    isNightAmoled: Boolean,
     activeChartFile: File?,
+    autoCacheManager: AutoOfflineCoastalCacheManager,
+    autoCacheState: AutoCacheUiState,
     activeHazardAlert: HazardProximityAlert?,
-    homePortWaypoint: WaypointEntity?,
+    incomingSosAlert: SharedMarinePacket?,
     isRecordingTrack: Boolean,
-    isRecordingVoice: Boolean,
-    isPro: Boolean,
-    onQuickSaveWithOptionalVoice: () -> Unit,
-    onToggleVoiceRecording: () -> Unit,
-    onQuickSaveCategory: (WaypointCategory) -> Unit,
-    onReturnToPort: () -> Unit,
-    onToggleTrackRecording: () -> Unit,
-    onSwitchToBatterySaverCompass: () -> Unit,
-    onNavigateToTarget: (WaypointEntity) -> Unit
+    playingVoiceWaypointId: Long?,
+    onPlayOrStopVoice: (WaypointEntity) -> Unit,
+    onNavigateToWaypoint: (WaypointEntity) -> Unit,
+    onShareWaypoint: (WaypointEntity) -> Unit,
+    onNavigateToSos: (SharedMarinePacket) -> Unit,
+    onDismissSos: () -> Unit
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
-    var activeFilter by remember { mutableStateOf(MarineMapFilter.ALL) }
     var dismissedAlertId by remember { mutableStateOf<String?>(null) }
     var appliedStyleSignature by remember { mutableStateOf<String?>(null) }
+    var markerRenderSignature by remember { mutableStateOf<String?>(null) }
+    var followBoatCamera by remember { mutableStateOf(true) }
+    var hasCenteredInitially by remember { mutableStateOf(false) }
+    var selectedPoint by remember { mutableStateOf<SelectedMapPoint?>(null) }
+    var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
+    var forceFallbackOfflineStyle by remember { mutableStateOf(false) }
 
     val mapView = remember {
         MapLibre.getInstance(context)
@@ -110,14 +146,59 @@ fun MapLibreScreen(
         }
     }
 
+    // Trigger silent background 80km coastal cache when online
+    LaunchedEffect(currentFix?.latitude, currentFix?.longitude, isNightAmoled) {
+        val lat = currentFix?.latitude ?: DEFAULT_COAST_LAT
+        val lon = currentFix?.longitude ?: DEFAULT_COAST_LON
+        autoCacheManager.ensureCoastalRegionCached(lat, lon, isNightAmoled)
+    }
+
+    val styleSignature = remember(activeChartFile?.absolutePath, isNightAmoled, forceFallbackOfflineStyle) {
+        val mode = if (isNightAmoled) "night" else "day"
+        when {
+            activeChartFile != null && activeChartFile.exists() -> "chart:${activeChartFile.absolutePath}:$mode"
+            !forceFallbackOfflineStyle && (autoCacheManager.isOnline() || autoCacheManager.hasCachedRegion()) ->
+                "live:$mode"
+            else -> "fallback:$mode"
+        }
+    }
+
+    fun buildTargetStyleBuilder(): Style.Builder {
+        return when {
+            activeChartFile != null && activeChartFile.exists() ->
+                Style.Builder().fromJson(resolveOfflineChartStyle(activeChartFile, isNightAmoled))
+            !forceFallbackOfflineStyle && (autoCacheManager.isOnline() || autoCacheManager.hasCachedRegion()) ->
+                Style.Builder().fromUri(autoCacheManager.styleUrlForTheme(isNightAmoled))
+            else ->
+                Style.Builder().fromJson(resolveOfflineChartStyle(null, isNightAmoled))
+        }
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = {
                 mapView.apply {
+                    addOnDidFailLoadingMapListener {
+                        if (!forceFallbackOfflineStyle && activeChartFile == null) {
+                            forceFallbackOfflineStyle = true
+                        }
+                    }
                     getMapAsync { map ->
-                        val chartSig = activeChartFile?.absolutePath ?: "default_sea"
-                        appliedStyleSignature = chartSig
-                        map.setStyle(Style.Builder().fromJson(resolveOfflineChartStyle(activeChartFile))) { style ->
+                        mapInstance = map
+                        map.addOnCameraMoveStartedListener { reason ->
+                            if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
+                                followBoatCamera = false
+                            }
+                        }
+                        map.moveCamera(
+                            CameraUpdateFactory.newLatLngZoom(
+                                LatLng(currentFix?.latitude ?: DEFAULT_COAST_LAT, currentFix?.longitude ?: DEFAULT_COAST_LON),
+                                11.8
+                            )
+                        )
+                        appliedStyleSignature = styleSignature
+                        map.setStyle(buildTargetStyleBuilder()) { style ->
+                            enhanceMarineStyleLayers(style, isNightAmoled, useLiveSeamarks = !forceFallbackOfflineStyle && activeChartFile == null)
                             ensureMarineOverlayLayers(style)
                         }
                     }
@@ -125,10 +206,15 @@ fun MapLibreScreen(
             },
             update = { view ->
                 view.getMapAsync { map ->
-                    val chartSig = activeChartFile?.absolutePath ?: "default_sea"
-                    if (appliedStyleSignature != chartSig) {
-                        appliedStyleSignature = chartSig
-                        map.setStyle(Style.Builder().fromJson(resolveOfflineChartStyle(activeChartFile))) { style ->
+                    mapInstance = map
+                    if (appliedStyleSignature != styleSignature) {
+                        appliedStyleSignature = styleSignature
+                        map.setStyle(buildTargetStyleBuilder()) { style ->
+                            enhanceMarineStyleLayers(
+                                style = style,
+                                isNightAmoled = isNightAmoled,
+                                useLiveSeamarks = !forceFallbackOfflineStyle && activeChartFile == null
+                            )
                             ensureMarineOverlayLayers(style)
                             updateMarineGeoJsonSources(
                                 style = style,
@@ -155,88 +241,112 @@ fun MapLibreScreen(
                         trackPoints = trackPoints
                     )
 
-                    currentFix?.let { fix ->
+                    if (currentFix != null && (followBoatCamera || !hasCenteredInitially)) {
+                        hasCenteredInitially = true
+                        val targetZoom = if (map.cameraPosition.zoom < 10.5) 12.8 else map.cameraPosition.zoom
                         map.animateCamera(
                             CameraUpdateFactory.newLatLngZoom(
-                                LatLng(fix.latitude, fix.longitude),
-                                13.0
+                                LatLng(currentFix.latitude, currentFix.longitude),
+                                targetZoom
                             )
                         )
                     }
 
-                    map.clear()
                     val filteredWaypoints = filterWaypointsForMap(waypoints, activeFilter)
-                    filteredWaypoints.forEach { wp ->
-                        map.addMarker(
-                            MarkerOptions()
-                                .position(LatLng(wp.latitude, wp.longitude))
-                                .title("${wp.name} (${wp.category.labelAr})")
-                        )
-                    }
                     val filteredZones = filterZonesForMap(marineZones, activeFilter)
-                    filteredZones.forEach { zone ->
-                        val tag = if (zone.type == MarineZoneType.DANGER_REEF) "تحذير" else "صيد"
-                        map.addMarker(
-                            MarkerOptions()
-                                .position(LatLng(zone.latitude, zone.longitude))
-                                .title("$tag: ${zone.name}")
-                        )
+                    val nextMarkerSig = "${activeFilter.name}:${filteredWaypoints.size}:${filteredWaypoints.hashCode()}:${filteredZones.size}:${filteredZones.hashCode()}"
+                    if (markerRenderSignature != nextMarkerSig) {
+                        markerRenderSignature = nextMarkerSig
+                        map.clear()
+                        for (wp in filteredWaypoints) {
+                            map.addMarker(
+                                MarkerOptions()
+                                    .position(LatLng(wp.latitude, wp.longitude))
+                                    .title(wp.name)
+                            )
+                        }
+                        for (zone in filteredZones) {
+                            val tag = if (zone.type == MarineZoneType.DANGER_REEF) "تحذير" else "صيد"
+                            map.addMarker(
+                                MarkerOptions()
+                                    .position(LatLng(zone.latitude, zone.longitude))
+                                    .title("$tag: ${zone.name}")
+                            )
+                        }
                     }
 
-                    map.setOnInfoWindowClickListener { marker ->
-                        val wp = filteredWaypoints.firstOrNull {
-                            it.latitude == marker.position.latitude &&
-                                it.longitude == marker.position.longitude
+                    map.setOnMarkerClickListener { marker ->
+                        val lat = marker.position.latitude
+                        val lon = marker.position.longitude
+                        val matchedWp = filteredWaypoints.firstOrNull {
+                            OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, lat, lon) < 12.0
                         }
-                        if (wp != null) {
-                            onNavigateToTarget(wp)
+                        if (matchedWp != null) {
+                            selectedPoint = SelectedMapPoint.SavedWaypoint(matchedWp)
+                            return@setOnMarkerClickListener true
                         }
-                        true
+                        val matchedZone = filteredZones.firstOrNull {
+                            OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, lat, lon) < 12.0
+                        }
+                        if (matchedZone != null) {
+                            selectedPoint = SelectedMapPoint.RemoteOrSeedZone(matchedZone)
+                            return@setOnMarkerClickListener true
+                        }
+                        false
                     }
                 }
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        // Top Floating Controls: Quick Map Filters + Map/Compass Toggle + <200m Danger Alert
+        // Subtle Top Non-Blocking Status Banners (Auto-Cache Pill, Active Track Pill, <200m Hazard, SOS Alert)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .padding(horizontal = 10.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(12.dp)
-                    )
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                MarineMapFilter.entries.forEach { filter ->
-                    FilterChip(
-                        selected = activeFilter == filter,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            activeFilter = filter
-                        },
-                        label = { Text(filter.labelAr, fontWeight = FontWeight.SemiBold) }
-                    )
+                if (autoCacheState.statusLabelAr.isNotBlank()) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        shape = RoundedCornerShape(8.dp),
+                        tonalElevation = 2.dp
+                    ) {
+                        Text(
+                            text = autoCacheState.statusLabelAr,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = if (autoCacheState.stage == AutoCacheStage.READY) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                } else {
+                    Box(modifier = Modifier)
                 }
 
-                OutlinedButton(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                        onSwitchToBatterySaverCompass()
-                    },
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Text("وضع البوصلة الموفّر", fontWeight = FontWeight.Bold)
+                if (isRecordingTrack) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.error.copy(alpha = 0.92f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "● تسجيل المسار نشط",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onError,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
@@ -271,145 +381,263 @@ fun MapLibreScreen(
                     }
                 }
             }
+
+            if (incomingSosAlert != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "نداء استغاثة (SOS) من ${incomingSosAlert.senderBoat}",
+                            color = MaterialTheme.colorScheme.onError,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = "${"%.4f".format(incomingSosAlert.latitude)}, ${"%.4f".format(incomingSosAlert.longitude)}",
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onError,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Button(
+                            onClick = { onNavigateToSos(incomingSosAlert) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.onError,
+                                contentColor = MaterialTheme.colorScheme.error
+                            )
+                        ) {
+                            Text("توجه فوراً", fontWeight = FontWeight.Bold)
+                        }
+                        IconButton(onClick = onDismissSos) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "إغلاق",
+                                tint = MaterialTheme.colorScheme.onError
+                            )
+                        }
+                    }
+                }
+            }
         }
 
-        // Bottom Boat-Ready Marine Action Deck (One-Tap Save, Voice Note, Return to Port, Quick Categories)
-        Column(
+        // Recenter on Boat Floating Button (Bottom Start)
+        SmallFloatingActionButton(
+            onClick = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                followBoatCamera = true
+                val fix = currentFix
+                if (fix != null) {
+                    mapInstance?.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(LatLng(fix.latitude, fix.longitude), 13.2)
+                    )
+                }
+            },
+            containerColor = if (followBoatCamera) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.surface
+            },
+            contentColor = if (followBoatCamera) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurface
+            },
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 14.dp, bottom = if (selectedPoint != null) 210.dp else 18.dp)
+        ) {
+            Icon(
+                imageVector = Icons.Default.MyLocation,
+                contentDescription = "تحديد موقع القارب"
+            )
+        }
+
+        // Bottom Point Details Card (when tapping any fishing spot / marine zone / marker)
+        AnimatedVisibility(
+            visible = selectedPoint != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
-                .padding(10.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(10.dp)
         ) {
-            // Primary Row: One-Tap Quick Save + Voice Note + Return to Port
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onQuickSaveWithOptionalVoice()
-                    },
-                    modifier = Modifier
-                        .weight(1.35f)
-                        .height(62.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(
-                        text = if (isRecordingVoice) "حفظ مع الصوت" else "حفظ سريع للموقع",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
+            selectedPoint?.let { selection ->
+                val title: String
+                val categoryAr: String
+                val seasonOrDetails: String
+                val targetLat: Double
+                val targetLon: Double
+                val asWaypoint: WaypointEntity
+                val rawWaypoint: WaypointEntity?
 
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleVoiceRecording()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isRecordingVoice) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        contentColor = if (isRecordingVoice) {
-                            MaterialTheme.colorScheme.onError
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
+                when (selection) {
+                    is SelectedMapPoint.SavedWaypoint -> {
+                        val wp = selection.waypoint
+                        title = wp.name
+                        categoryAr = wp.category.labelAr
+                        seasonOrDetails = wp.notes.ifBlank { "نقطة محفوظة على جهازك أوفلاين" }
+                        targetLat = wp.latitude
+                        targetLon = wp.longitude
+                        asWaypoint = wp
+                        rawWaypoint = wp
+                    }
+                    is SelectedMapPoint.RemoteOrSeedZone -> {
+                        val z = selection.zone
+                        title = z.name
+                        categoryAr = z.type.labelAr
+                        seasonOrDetails = buildString {
+                            if (z.seasonLabel.isNotBlank()) append("الموسم: ${z.seasonLabel}")
+                            if (z.description.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(z.description)
+                            }
+                            if (isEmpty()) append("نقطة بحرية مدمجة للعمل أوفلاين")
                         }
+                        targetLat = z.latitude
+                        targetLon = z.longitude
+                        asWaypoint = WaypointEntity(
+                            name = z.name,
+                            latitude = z.latitude,
+                            longitude = z.longitude,
+                            category = if (z.type == MarineZoneType.DANGER_REEF) {
+                                WaypointCategory.HAZARD_REEF
+                            } else {
+                                WaypointCategory.FISHING_SPOT
+                            },
+                            notes = seasonOrDetails
+                        )
+                        rawWaypoint = null
+                    }
+                }
+
+                val distanceMeters = currentFix?.let {
+                    OfflineGpsEngine.distanceMeters(it.latitude, it.longitude, targetLat, targetLon)
+                }
+                val bearingDeg = currentFix?.let {
+                    OfflineGpsEngine.bearingDegrees(it.latitude, it.longitude, targetLat, targetLon)
+                }
+                val distanceLabel = when {
+                    distanceMeters == null -> "بانتظار GPS"
+                    distanceMeters < 1000.0 -> "${distanceMeters.roundToInt()} م"
+                    else -> "${"%.2f".format(distanceMeters / 1852.0)} ميل بحري"
+                }
+
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surface
                     ),
-                    modifier = Modifier
-                        .weight(0.95f)
-                        .height(62.dp),
-                    shape = RoundedCornerShape(14.dp)
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text(
-                        text = if (isRecordingVoice) "إيقاف الصوت" else "ملاحظة صوتية",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onReturnToPort()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.secondary
-                    ),
-                    modifier = Modifier
-                        .weight(1.05f)
-                        .height(62.dp),
-                    shape = RoundedCornerShape(14.dp)
-                ) {
-                    Text(
-                        text = if (homePortWaypoint != null) "العودة للميناء" else "تثبيت الميناء",
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-
-            // Secondary Row: Quick typed markers & Background Track toggle
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onQuickSaveCategory(WaypointCategory.SIGNAL_COVERAGE)
-                    },
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("نقطة اتصال", fontWeight = FontWeight.SemiBold)
-                }
-
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onQuickSaveCategory(WaypointCategory.HAZARD_REEF)
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.error
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(48.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text("تحديد خطر", fontWeight = FontWeight.SemiBold)
-                }
-
-                Button(
-                    onClick = {
-                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                        onToggleTrackRecording()
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = if (isRecordingTrack) {
-                            MaterialTheme.colorScheme.error
-                        } else {
-                            MaterialTheme.colorScheme.primary
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "$categoryAr · المسافة: $distanceLabel" +
+                                        (bearingDeg?.let { " · اتجاه ${it.roundToInt()}°" } ?: ""),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
+                            IconButton(onClick = { selectedPoint = null }) {
+                                Icon(Icons.Default.Close, contentDescription = "إغلاق البطاقة")
+                            }
                         }
-                    ),
-                    modifier = Modifier
-                        .weight(1.25f)
-                        .height(48.dp),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Text(
-                        text = if (isRecordingTrack) "إيقاف المسار" else if (isPro) "تسجيل مسار" else "مسار (Pro)",
-                        fontWeight = FontWeight.Bold
-                    )
+
+                        Text(
+                            text = seasonOrDetails,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectedPoint = null
+                                    onNavigateToWaypoint(asWaypoint)
+                                },
+                                modifier = Modifier
+                                    .weight(1.35f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Explore,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
+                                Text("توجيه بالبوصلة", fontWeight = FontWeight.Bold)
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onShareWaypoint(asWaypoint)
+                                },
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .height(48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Share,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(end = 4.dp)
+                                )
+                                Text("مشاركة")
+                            }
+                        }
+
+                        if (rawWaypoint != null && !rawWaypoint.voiceNotePath.isNullOrBlank()) {
+                            OutlinedButton(
+                                onClick = { onPlayOrStopVoice(rawWaypoint) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    if (playingVoiceWaypointId == rawWaypoint.id) {
+                                        "إيقاف الملاحظة الصوتية"
+                                    } else {
+                                        "تشغيل الملاحظة الصوتية"
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
     }
 }
+
+private const val DEFAULT_COAST_LAT = 27.01
+private const val DEFAULT_COAST_LON = 49.66
 
 private fun filterWaypointsForMap(
     waypoints: List<WaypointEntity>,
@@ -436,6 +664,33 @@ private fun filterZonesForMap(
     }
 }
 
+private fun enhanceMarineStyleLayers(
+    style: Style,
+    isNightAmoled: Boolean,
+    useLiveSeamarks: Boolean
+) {
+    // High-contrast sun-readable sea tinting for daylight vs night marine reading
+    val waterLayer = style.getLayer("water") as? FillLayer
+    waterLayer?.setProperties(
+        PropertyFactory.fillColor(if (isNightAmoled) "#041629" else "#7CC7F8")
+    )
+
+    if (useLiveSeamarks && style.getSource("openseamap_seamarks") == null) {
+        runCatching {
+            val seamarkTileSet = TileSet(
+                "2.2.0",
+                "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"
+            )
+            style.addSource(RasterSource("openseamap_seamarks", seamarkTileSet, 256))
+            style.addLayer(
+                RasterLayer("openseamap_layer", "openseamap_seamarks").withProperties(
+                    PropertyFactory.rasterOpacity(0.92f)
+                )
+            )
+        }
+    }
+}
+
 private fun ensureMarineOverlayLayers(style: Style) {
     if (style.getSource("bahar_danger_src") == null) {
         style.addSource(GeoJsonSource("bahar_danger_src", emptyFeatureCollection()))
@@ -457,14 +712,14 @@ private fun ensureMarineOverlayLayers(style: Style) {
         style.addSource(GeoJsonSource("bahar_hotspot_src", emptyFeatureCollection()))
         style.addLayer(
             FillLayer("bahar_hotspot_fill", "bahar_hotspot_src").withProperties(
-                PropertyFactory.fillColor("#0EA5E9"),
+                PropertyFactory.fillColor("#0284C7"),
                 PropertyFactory.fillOpacity(0.22f)
             )
         )
         style.addLayer(
             LineLayer("bahar_hotspot_stroke", "bahar_hotspot_src").withProperties(
-                PropertyFactory.lineColor("#10B981"),
-                PropertyFactory.lineWidth(2.2f)
+                PropertyFactory.lineColor("#059669"),
+                PropertyFactory.lineWidth(2.4f)
             )
         )
     }
@@ -473,7 +728,7 @@ private fun ensureMarineOverlayLayers(style: Style) {
         style.addSource(GeoJsonSource("bahar_tracks_src", emptyFeatureCollection()))
         style.addLayer(
             LineLayer("bahar_tracks_line", "bahar_tracks_src").withProperties(
-                PropertyFactory.lineColor("#38BDF8"),
+                PropertyFactory.lineColor("#0EA5E9"),
                 PropertyFactory.lineWidth(3.5f),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
                 PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
@@ -486,14 +741,14 @@ private fun ensureMarineOverlayLayers(style: Style) {
         style.addLayer(
             LineLayer("bahar_boat_heading_line", "bahar_boat_src").withProperties(
                 PropertyFactory.lineColor("#FACC15"),
-                PropertyFactory.lineWidth(4.0f),
+                PropertyFactory.lineWidth(4.2f),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND)
             )
         )
         style.addLayer(
             CircleLayer("bahar_boat_dot", "bahar_boat_src").withProperties(
                 PropertyFactory.circleColor("#F59E0B"),
-                PropertyFactory.circleRadius(8.0f),
+                PropertyFactory.circleRadius(8.5f),
                 PropertyFactory.circleStrokeColor("#FFFFFF"),
                 PropertyFactory.circleStrokeWidth(2.5f)
             )
@@ -514,21 +769,29 @@ private fun updateMarineGeoJsonSources(
     val visibleWaypoints = filterWaypointsForMap(waypoints, filter)
 
     val dangerFeatures = mutableListOf<JSONObject>()
-    visibleZones.filter { it.type == MarineZoneType.DANGER_REEF }.forEach { z ->
-        dangerFeatures.add(circlePolygonFeature(z.latitude, z.longitude, z.radiusMeters))
+    for (z in visibleZones) {
+        if (z.type == MarineZoneType.DANGER_REEF) {
+            dangerFeatures.add(circlePolygonFeature(z.latitude, z.longitude, z.radiusMeters))
+        }
     }
-    visibleWaypoints.filter { it.category == WaypointCategory.HAZARD_REEF }.forEach { wp ->
-        dangerFeatures.add(circlePolygonFeature(wp.latitude, wp.longitude, 180.0))
+    for (wp in visibleWaypoints) {
+        if (wp.category == WaypointCategory.HAZARD_REEF) {
+            dangerFeatures.add(circlePolygonFeature(wp.latitude, wp.longitude, 180.0))
+        }
     }
     (style.getSource("bahar_danger_src") as? GeoJsonSource)
         ?.setGeoJson(wrapFeatures(dangerFeatures))
 
     val hotspotFeatures = mutableListOf<JSONObject>()
-    visibleZones.filter { it.type == MarineZoneType.FISHING_HOTSPOT }.forEach { z ->
-        hotspotFeatures.add(circlePolygonFeature(z.latitude, z.longitude, z.radiusMeters))
+    for (z in visibleZones) {
+        if (z.type == MarineZoneType.FISHING_HOTSPOT) {
+            hotspotFeatures.add(circlePolygonFeature(z.latitude, z.longitude, z.radiusMeters))
+        }
     }
-    visibleWaypoints.filter { it.category == WaypointCategory.FISHING_SPOT }.forEach { wp ->
-        hotspotFeatures.add(circlePolygonFeature(wp.latitude, wp.longitude, 150.0))
+    for (wp in visibleWaypoints) {
+        if (wp.category == WaypointCategory.FISHING_SPOT) {
+            hotspotFeatures.add(circlePolygonFeature(wp.latitude, wp.longitude, 150.0))
+        }
     }
     (style.getSource("bahar_hotspot_src") as? GeoJsonSource)
         ?.setGeoJson(wrapFeatures(hotspotFeatures))
@@ -536,19 +799,24 @@ private fun updateMarineGeoJsonSources(
     val showTracks = filter == MarineMapFilter.ALL || filter == MarineMapFilter.TRACKS
     val trackFeatures = if (showTracks && trackPoints.size >= 2) {
         val grouped = trackPoints.groupBy { it.trackId }
-        grouped.values.filter { it.size >= 2 }.map { pts ->
+        val result = mutableListOf<JSONObject>()
+        for (pts in grouped.values) {
+            if (pts.size < 2) continue
             val coords = JSONArray()
-            pts.forEach { p ->
+            for (p in pts) {
                 coords.put(JSONArray().put(p.longitude).put(p.latitude))
             }
-            JSONObject().apply {
-                put("type", "Feature")
-                put("geometry", JSONObject().apply {
-                    put("type", "LineString")
-                    put("coordinates", coords)
-                })
-            }
+            result.add(
+                JSONObject().apply {
+                    put("type", "Feature")
+                    put("geometry", JSONObject().apply {
+                        put("type", "LineString")
+                        put("coordinates", coords)
+                    })
+                }
+            )
         }
+        result
     } else {
         emptyList()
     }
@@ -607,7 +875,9 @@ private fun circlePolygonFeature(lat: Double, lon: Double, radiusMeters: Double)
 
 private fun wrapFeatures(features: List<JSONObject>): String {
     val arr = JSONArray()
-    features.forEach { arr.put(it) }
+    for (feature in features) {
+        arr.put(feature)
+    }
     return JSONObject().apply {
         put("type", "FeatureCollection")
         put("features", arr)
@@ -616,7 +886,8 @@ private fun wrapFeatures(features: List<JSONObject>): String {
 
 private fun emptyFeatureCollection(): String = """{"type":"FeatureCollection","features":[]}"""
 
-private fun resolveOfflineChartStyle(chartFile: File?): String {
+private fun resolveOfflineChartStyle(chartFile: File?, isNightAmoled: Boolean): String {
+    val bgColor = if (isNightAmoled) "#041224" else "#0C4A6E"
     return when {
         chartFile != null && chartFile.exists() && chartFile.name.endsWith(".mbtiles") -> """
             {
@@ -630,7 +901,7 @@ private fun resolveOfflineChartStyle(chartFile: File?): String {
                 }
               },
               "layers": [
-                { "id": "bg", "type": "background", "paint": { "background-color": "#071E3D" } },
+                { "id": "bg", "type": "background", "paint": { "background-color": "$bgColor" } },
                 { "id": "sea_tiles", "type": "raster", "source": "offline_sea" }
               ]
             }
@@ -646,7 +917,7 @@ private fun resolveOfflineChartStyle(chartFile: File?): String {
                 }
               },
               "layers": [
-                { "id": "bg", "type": "background", "paint": { "background-color": "#071E3D" } }
+                { "id": "bg", "type": "background", "paint": { "background-color": "$bgColor" } }
               ]
             }
         """.trimIndent()
@@ -656,7 +927,7 @@ private fun resolveOfflineChartStyle(chartFile: File?): String {
               "name": "BaharOfflineFallbackSeaCanvas",
               "sources": {},
               "layers": [
-                { "id": "deep_sea", "type": "background", "paint": { "background-color": "#071E3D" } }
+                { "id": "deep_sea", "type": "background", "paint": { "background-color": "$bgColor" } }
               ]
             }
         """.trimIndent()

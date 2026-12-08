@@ -13,3 +13,7 @@
 }
 -keep class * extends androidx.room.RoomDatabase
 -dontwarn androidx.room.**
+
+# Google Play Services Nearby Connections
+-keep class com.google.android.gms.nearby.** { *; }
+-dontwarn com.google.android.gms.nearby.**

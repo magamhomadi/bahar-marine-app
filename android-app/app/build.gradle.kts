@@ -13,8 +13,8 @@ android {
         applicationId = "com.bahar.navigation"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 13
-        versionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.3.0"
+        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 14
+        versionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.4.0"
 
         val activationSecret = System.getenv("ACTIVATION_SECRET")
             ?: (project.findProperty("ACTIVATION_SECRET") as String?)
@@ -96,9 +96,10 @@ dependencies {
     implementation(libs.androidx.room.ktx)
     ksp(libs.androidx.room.compiler)
 
-    // MapLibre Offline Maps + Location
+    // MapLibre Offline Maps + Location + Nearby Boat-to-Boat Sharing
     implementation(libs.maplibre.android)
     implementation(libs.play.services.location)
+    implementation(libs.play.services.nearby)
     implementation(libs.kotlinx.coroutines.android)
 
     // Encrypted Local Subscription Persistence
