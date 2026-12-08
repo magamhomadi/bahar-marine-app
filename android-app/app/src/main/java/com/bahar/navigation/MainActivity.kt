@@ -268,6 +268,7 @@ private fun BaharRootApp(
     val marineZones by db.marineZoneDao().observeAll().collectAsState(initial = emptyList())
     val trackPoints by db.trackDao().observeAllPoints().collectAsState(initial = emptyList())
     val fishingLogs by db.fishingLogDao().observeAll().collectAsState(initial = emptyList())
+    val signalSpots by db.signalSpotDao().observeAll().collectAsState(initial = emptyList())
     val weatherCache by environmentRepo.weatherCache.collectAsState()
     val activeChartName by offlineMapManager.activeChartFileName.collectAsState()
     val activeChartRevision by offlineMapManager.chartRevision.collectAsState()
@@ -901,11 +902,13 @@ private fun BaharRootApp(
                 when (currentScreen) {
                     BaharViewMode.MAP -> MapLibreScreen(
                         currentFix = currentFix,
+                        isGpsServiceEnabled = gpsEngine.isGpsProviderEnabled(),
                         initialAnchorLat = initialAnchorLat,
                         initialAnchorLon = initialAnchorLon,
                         boatHeadingDeg = boatHeadingDeg,
                         waypoints = waypoints,
                         marineZones = marineZones,
+                        signalSpots = signalSpots,
                         trackPoints = trackPoints,
                         activeFilter = activeMapFilter,
                         isNightAmoled = isNightAmoled,
@@ -1004,8 +1007,34 @@ private fun BaharRootApp(
                             nearbyManager.dismissSosBanner()
                             activeView = BaharViewMode.COMPASS
                         },
-                        onDismissSos = { nearbyManager.dismissSosBanner() }
-                    )
+                         onDismissSos = { nearbyManager.dismissSosBanner() },
+                         activeSafetyTrip = activeSafetyTrip,
+                         onArrivedSafely = {
+                             val safeMsg = familySafetyManager.buildSafeReturnMessage()
+                             familySafetyManager.queuePendingSafeReturn(safeMsg)
+                             familySafetyManager.completeSafeReturnAndClear()
+                             ActiveNavigationHolder.endTrip()
+                             if (signalMonitor.hasAnyMessagingCoverage()) {
+                                 familyDispatchTitle = "طمأنة الأهل (وصلت بسلام)"
+                                 familyDispatchSubtitle = "تم إثبات الوصول بسلام. اختر طريقة الإرسال للأهل:"
+                                 familyDispatchMessage = safeMsg
+                                 familyDispatchType = 1
+                                 showFamilyMessageDispatchDialog = true
+                             } else {
+                                 scope.launch {
+                                     snackbarHostState.showSnackbar("تم حفظ رسالة \"وصلت بسلام\" — سيتم إرسالها فور توفر تغطية الشبكة ✓")
+                                 }
+                             }
+                         },
+                         onSendPendingSafeReturn = {
+                             val pendingMsg = activeSafetyTrip.pendingSafeReturnMessage ?: familySafetyManager.buildSafeReturnMessage()
+                             familyDispatchTitle = "إرسال رسالة وصلت بسلام المعلقة"
+                             familyDispatchSubtitle = "عادت تغطية الشبكة. أرسل رسالة الطمأنة للأهل الآن:"
+                             familyDispatchMessage = pendingMsg
+                             familyDispatchType = 1
+                             showFamilyMessageDispatchDialog = true
+                         }
+                     )
 
                     BaharViewMode.COMPASS -> CompassNavigationScreen(
                         currentFix = currentFix,
