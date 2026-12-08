@@ -67,11 +67,11 @@ import com.bahar.navigation.location.OfflineGpsEngine
 import com.bahar.navigation.maps.AutoCacheStage
 import com.bahar.navigation.maps.AutoCacheUiState
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
+import com.bahar.navigation.maps.LocalMapStyles
 import com.bahar.navigation.maps.MapLibreNetworkConfig
 import com.bahar.navigation.nearby.SharedMarinePacket
 import com.bahar.navigation.ui.components.BaharIcons
 import com.bahar.navigation.ui.components.MarineInfoBar
-import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.annotations.MarkerOptions
@@ -80,17 +80,12 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
-import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
-import org.maplibre.android.style.layers.RasterLayer
-import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
-import org.maplibre.android.style.sources.RasterSource
-import org.maplibre.android.style.sources.TileSet
 import java.io.File
 import kotlin.math.cos
 import kotlin.math.roundToInt
@@ -110,9 +105,8 @@ sealed class SelectedMapPoint {
 }
 
 private enum class MapLoadPhase {
-    LOADING_PRIMARY,
-    PRIMARY_READY,
-    FALLBACK_OSM_READY,
+    LOADING,
+    READY,
     NETWORK_ERROR
 }
 
@@ -165,11 +159,14 @@ fun MapLibreScreen(
     var selectedPoint by remember { mutableStateOf<SelectedMapPoint?>(null) }
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
 
-    var useFallbackStyle by remember { mutableStateOf(false) }
     var styleAttemptNonce by remember { mutableIntStateOf(0) }
-    var primaryStyleLoaded by remember { mutableStateOf(false) }
-    var mapLoadPhase by remember { mutableStateOf(MapLoadPhase.LOADING_PRIMARY) }
+    var styleLoaded by remember { mutableStateOf(false) }
+    var mapLoadPhase by remember { mutableStateOf(MapLoadPhase.LOADING) }
     var mapErrorDetail by remember { mutableStateOf<String?>(null) }
+
+    val validActiveChartFile = remember(activeChartFile?.absolutePath, activeChartFile?.length()) {
+        activeChartFile?.takeIf { LocalMapStyles.isValidLocalChartFile(it) }
+    }
 
     val safeAnchorLat = if (initialAnchorLat == 0.0 && initialAnchorLon == 0.0) {
         OfflineGpsEngine.DEFAULT_HODEIDAH_LAT
@@ -191,16 +188,54 @@ fun MapLibreScreen(
 
     // Bind MapView strictly to Android Lifecycle (onStart, onResume, onPause, onStop, onDestroy, onLowMemory)
     DisposableEffect(lifecycleOwner, mapView) {
+        var isStarted = false
+        var isResumed = false
         var isDestroyed = false
 
         val lifecycleObserver = LifecycleEventObserver { _, event ->
             if (isDestroyed) return@LifecycleEventObserver
             when (event) {
-                Lifecycle.Event.ON_START -> runCatching { mapView.onStart() }
-                Lifecycle.Event.ON_RESUME -> runCatching { mapView.onResume() }
-                Lifecycle.Event.ON_PAUSE -> runCatching { mapView.onPause() }
-                Lifecycle.Event.ON_STOP -> runCatching { mapView.onStop() }
+                Lifecycle.Event.ON_START -> {
+                    if (!isStarted) {
+                        isStarted = true
+                        runCatching { mapView.onStart() }
+                    }
+                }
+                Lifecycle.Event.ON_RESUME -> {
+                    if (!isStarted) {
+                        isStarted = true
+                        runCatching { mapView.onStart() }
+                    }
+                    if (!isResumed) {
+                        isResumed = true
+                        runCatching { mapView.onResume() }
+                    }
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    if (isResumed) {
+                        isResumed = false
+                        runCatching { mapView.onPause() }
+                    }
+                }
+                Lifecycle.Event.ON_STOP -> {
+                    if (isResumed) {
+                        isResumed = false
+                        runCatching { mapView.onPause() }
+                    }
+                    if (isStarted) {
+                        isStarted = false
+                        runCatching { mapView.onStop() }
+                    }
+                }
                 Lifecycle.Event.ON_DESTROY -> {
+                    if (isResumed) {
+                        isResumed = false
+                        runCatching { mapView.onPause() }
+                    }
+                    if (isStarted) {
+                        isStarted = false
+                        runCatching { mapView.onStop() }
+                    }
                     isDestroyed = true
                     runCatching { mapView.onDestroy() }
                 }
@@ -229,9 +264,15 @@ fun MapLibreScreen(
             lifecycleOwner.lifecycle.removeObserver(lifecycleObserver)
             runCatching { context.applicationContext.unregisterComponentCallbacks(memoryCallbacks) }
             if (!isDestroyed) {
+                if (isResumed) {
+                    isResumed = false
+                    runCatching { mapView.onPause() }
+                }
+                if (isStarted) {
+                    isStarted = false
+                    runCatching { mapView.onStop() }
+                }
                 isDestroyed = true
-                runCatching { mapView.onPause() }
-                runCatching { mapView.onStop() }
                 runCatching { mapView.onDestroy() }
             }
         }
@@ -242,24 +283,14 @@ fun MapLibreScreen(
         val failListener = MapView.OnDidFailLoadingMapListener { errorMsg ->
             Log.e(TAG, "MapLibre didFailLoadingMap: $errorMsg")
             mapErrorDetail = errorMsg
-            if (!useFallbackStyle && activeChartFile == null) {
-                useFallbackStyle = true
-                mapLoadPhase = MapLoadPhase.LOADING_PRIMARY
-            } else {
-                mapLoadPhase = MapLoadPhase.NETWORK_ERROR
-            }
+            mapLoadPhase = MapLoadPhase.NETWORK_ERROR
         }
 
         val styleListener = MapView.OnDidFinishLoadingStyleListener {
-            Log.d(TAG, "MapLibre didFinishLoadingStyle (fallback=$useFallbackStyle)")
+            Log.d(TAG, "MapLibre didFinishLoadingStyle (local OSM+OpenSeaMap or local chart)")
             mapErrorDetail = null
-            if (useFallbackStyle) {
-                primaryStyleLoaded = false
-                mapLoadPhase = MapLoadPhase.FALLBACK_OSM_READY
-            } else {
-                primaryStyleLoaded = true
-                mapLoadPhase = MapLoadPhase.PRIMARY_READY
-            }
+            styleLoaded = true
+            mapLoadPhase = MapLoadPhase.READY
         }
 
         mapView.addOnDidFailLoadingMapListener(failListener)
@@ -271,64 +302,39 @@ fun MapLibreScreen(
         }
     }
 
-    // 8-second automatic timeout fallback from OpenFreeMap to local OSM + OpenSeaMap JSON style
-    LaunchedEffect(styleAttemptNonce, isNightAmoled, activeChartFile?.absolutePath) {
-        if (activeChartFile != null && activeChartFile.exists()) return@LaunchedEffect
-        if (useFallbackStyle) return@LaunchedEffect
-
-        primaryStyleLoaded = false
-        mapLoadPhase = MapLoadPhase.LOADING_PRIMARY
-        delay(STYLE_TIMEOUT_MS)
-        if (!primaryStyleLoaded && !useFallbackStyle) {
-            Log.w(TAG, "OpenFreeMap timed out after ${STYLE_TIMEOUT_MS}ms; switching to fallback OSM+OpenSeaMap style")
-            mapErrorDetail = if (autoCacheManager.isOnline()) {
-                "انتهت مهلة خادم OpenFreeMap — تم تفعيل الخريطة الاحتياطية"
-            } else {
-                "لا يوجد اتصال بالإنترنت لتحميل الخريطة المباشرة"
-            }
-            useFallbackStyle = true
-        }
-    }
-
-    // Trigger OfflineManager 35km cache ONLY after primary style loaded AND genuine GPS fix exists
-    LaunchedEffect(primaryStyleLoaded, currentFix?.latitude, currentFix?.longitude, isNightAmoled, activeChartFile) {
+    // Trigger OfflineManager 35km cache ONLY after local OSM+OpenSeaMap style loaded AND genuine GPS fix exists
+    LaunchedEffect(styleLoaded, currentFix?.latitude, currentFix?.longitude, isNightAmoled, validActiveChartFile?.absolutePath) {
         val fix = currentFix ?: return@LaunchedEffect
-        if (!primaryStyleLoaded || useFallbackStyle || activeChartFile != null) return@LaunchedEffect
+        if (!styleLoaded || validActiveChartFile != null) return@LaunchedEffect
         if (fix.latitude == 0.0 && fix.longitude == 0.0) return@LaunchedEffect
         autoCacheManager.ensureCoastalRegionCached(fix.latitude, fix.longitude, isNightAmoled)
     }
 
-    val styleSignature = remember(activeChartFile?.absolutePath, isNightAmoled, useFallbackStyle, styleAttemptNonce) {
+    val styleSignature = remember(validActiveChartFile?.absolutePath, isNightAmoled, styleAttemptNonce) {
         val mode = if (isNightAmoled) "night" else "day"
-        when {
-            activeChartFile != null && activeChartFile.exists() -> "chart:${activeChartFile.absolutePath}:$mode"
-            useFallbackStyle -> "fallback_osm:$mode:$styleAttemptNonce"
-            else -> "openfreemap:$mode:$styleAttemptNonce"
+        if (validActiveChartFile != null) {
+            "chart:${validActiveChartFile.absolutePath}:${validActiveChartFile.length()}:$mode:$styleAttemptNonce"
+        } else {
+            "local_osm_seamark:$mode:$styleAttemptNonce"
         }
     }
 
     fun buildTargetStyleBuilder(): Style.Builder {
-        return when {
-            activeChartFile != null && activeChartFile.exists() -> {
-                Style.Builder().fromJson(resolveOfflineChartStyle(activeChartFile, isNightAmoled))
-            }
-            useFallbackStyle -> {
-                Style.Builder().fromJson(buildFallbackOsmSeamarkStyleJson(isNightAmoled))
-            }
-            else -> {
-                Style.Builder().fromUri(autoCacheManager.styleUrlForTheme(isNightAmoled))
-            }
+        val json = if (validActiveChartFile != null) {
+            LocalMapStyles.buildLocalChartStyleJson(validActiveChartFile, isNightAmoled)
+        } else {
+            LocalMapStyles.buildOsmSeamarkStyleJson(isNightAmoled)
         }
+        return Style.Builder().fromJson(json)
     }
 
     fun applyStyleNow(map: MapLibreMap) {
         appliedStyleSignature = styleSignature
-        val isLiveOpenFreeMap = activeChartFile == null && !useFallbackStyle
+        styleLoaded = false
+        mapLoadPhase = MapLoadPhase.LOADING
         map.setStyle(buildTargetStyleBuilder()) { style ->
-            if (isLiveOpenFreeMap) {
-                applySafeArabicLabels(style)
-                ensureOpenSeaMapLayer(style)
-            }
+            styleLoaded = true
+            mapLoadPhase = MapLoadPhase.READY
             ensureMarineOverlayLayers(style)
             updateMarineGeoJsonSources(
                 style = style,
@@ -359,8 +365,7 @@ fun MapLibreScreen(
         waypoints,
         marineZones,
         trackPoints,
-        primaryStyleLoaded,
-        useFallbackStyle
+        styleLoaded
     ) {
         val map = mapInstance ?: return@LaunchedEffect
         val style = map.style ?: return@LaunchedEffect
@@ -506,17 +511,20 @@ fun MapLibreScreen(
                 val statusBannerText: String? = when {
                     mapLoadPhase == MapLoadPhase.NETWORK_ERROR ->
                         "تعذر تحميل الخريطة: ${mapErrorDetail ?: "تحقق من الشبكة"}"
-                    useFallbackStyle && mapErrorDetail != null ->
-                        mapErrorDetail
-                    autoCacheState.statusLabelAr.isNotBlank() ->
-                        autoCacheState.statusLabelAr
+                    validActiveChartFile != null ->
+                        "الخريطة محفوظة ✓ (ملف محلي)"
+                    autoCacheState.stage == AutoCacheStage.READY ->
+                        "الخريطة محفوظة ✓"
+                    autoCacheState.stage == AutoCacheStage.CACHING || autoCacheState.stage == AutoCacheStage.ERROR ->
+                        autoCacheState.statusLabelAr.takeIf { it.isNotBlank() }
                     else -> null
                 }
 
                 if (!statusBannerText.isNullOrBlank()) {
                     val isErrorStatus = mapLoadPhase == MapLoadPhase.NETWORK_ERROR ||
-                        autoCacheState.stage == AutoCacheStage.ERROR ||
-                        useFallbackStyle
+                        (validActiveChartFile == null && autoCacheState.stage == AutoCacheStage.ERROR)
+                    val isReadyStatus = validActiveChartFile != null ||
+                        autoCacheState.stage == AutoCacheStage.READY
 
                     Surface(
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
@@ -535,12 +543,9 @@ fun MapLibreScreen(
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = when {
-                                    mapLoadPhase == MapLoadPhase.NETWORK_ERROR || autoCacheState.stage == AutoCacheStage.ERROR ->
-                                        MaterialTheme.colorScheme.error
-                                    autoCacheState.stage == AutoCacheStage.READY ->
-                                        MaterialTheme.colorScheme.primary
-                                    else ->
-                                        MaterialTheme.colorScheme.onSurface
+                                    isErrorStatus -> MaterialTheme.colorScheme.error
+                                    isReadyStatus -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.onSurface
                                 },
                                 maxLines = 2,
                                 modifier = Modifier.weight(1f, fill = false)
@@ -549,10 +554,9 @@ fun MapLibreScreen(
                             if (isErrorStatus) {
                                 TextButton(
                                     onClick = {
-                                        if (autoCacheState.stage == AutoCacheStage.ERROR && !useFallbackStyle) {
+                                        if (autoCacheState.stage == AutoCacheStage.ERROR && mapLoadPhase != MapLoadPhase.NETWORK_ERROR) {
                                             autoCacheManager.retryLastDownload()
                                         } else {
-                                            useFallbackStyle = false
                                             mapErrorDetail = null
                                             styleAttemptNonce += 1
                                         }
@@ -949,7 +953,6 @@ fun MapLibreScreen(
 
 private const val TAG = "BaharMapScreen"
 private const val COASTAL_DEFAULT_ZOOM = 11.0
-private const val STYLE_TIMEOUT_MS = 8_000L
 
 private fun filterWaypointsForMap(
     waypoints: List<WaypointEntity>,
@@ -974,106 +977,6 @@ private fun filterZonesForMap(
         MarineMapFilter.DANGER -> zones.filter { it.type == MarineZoneType.DANGER_REEF }
         MarineMapFilter.SIGNAL, MarineMapFilter.TRACKS -> emptyList()
     }
-}
-
-private fun applySafeArabicLabels(style: Style) {
-    val arabicFirstExpression = Expression.coalesce(
-        Expression.get("name:ar"),
-        Expression.get("name")
-    )
-    for (layer in style.layers) {
-        if (layer is SymbolLayer && !layer.id.startsWith("bahar_")) {
-            val srcId = runCatching { layer.sourceId }.getOrNull()
-            val hasSource = !srcId.isNullOrBlank() && style.getSource(srcId) != null
-            val hasTextField = runCatching { !layer.textField.isNull }.getOrDefault(false)
-            if (hasSource && hasTextField) {
-                try {
-                    layer.setProperties(PropertyFactory.textField(arabicFirstExpression))
-                } catch (t: Throwable) {
-                    Log.w(TAG, "Skipped Arabic textField on layer ${layer.id}: ${t.message}")
-                }
-            }
-        }
-    }
-}
-
-private fun ensureOpenSeaMapLayer(style: Style) {
-    if (style.getSource("openseamap_seamarks") == null) {
-        runCatching {
-            val seamarkTileSet = TileSet(
-                "2.2.0",
-                "https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"
-            )
-            style.addSource(RasterSource("openseamap_seamarks", seamarkTileSet, 256))
-            style.addLayer(
-                RasterLayer("openseamap_layer", "openseamap_seamarks").withProperties(
-                    PropertyFactory.rasterOpacity(0.95f)
-                )
-            )
-        }.onFailure { err ->
-            Log.w(TAG, "Failed adding OpenSeaMap layer: ${err.message}")
-        }
-    }
-}
-
-private fun buildFallbackOsmSeamarkStyleJson(isNightAmoled: Boolean): String {
-    val bgColor = if (isNightAmoled) "#041224" else "#CFE8F7"
-    val osmLayerPaint = if (isNightAmoled) {
-        """
-        "paint": {
-          "raster-brightness-max": 0.58,
-          "raster-contrast": 0.12,
-          "raster-saturation": -0.25
-        }
-        """.trimIndent()
-    } else {
-        """
-        "paint": {
-          "raster-opacity": 1.0
-        }
-        """.trimIndent()
-    }
-
-    return """
-        {
-          "version": 8,
-          "name": "BaharFallbackOSMSeaMap",
-          "sources": {
-            "osm_raster": {
-              "type": "raster",
-              "tiles": ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-              "tileSize": 256,
-              "maxzoom": 19,
-              "attribution": "© OpenStreetMap"
-            },
-            "openseamap_seamarks": {
-              "type": "raster",
-              "tiles": ["https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"],
-              "tileSize": 256,
-              "maxzoom": 18
-            }
-          },
-          "layers": [
-            {
-              "id": "bg",
-              "type": "background",
-              "paint": { "background-color": "$bgColor" }
-            },
-            {
-              "id": "osm_raster_layer",
-              "type": "raster",
-              "source": "osm_raster",
-              $osmLayerPaint
-            },
-            {
-              "id": "openseamap_layer",
-              "type": "raster",
-              "source": "openseamap_seamarks",
-              "paint": { "raster-opacity": 0.95 }
-            }
-          ]
-        }
-    """.trimIndent()
 }
 
 private fun ensureMarineOverlayLayers(style: Style) {
@@ -1270,27 +1173,3 @@ private fun wrapFeatures(features: List<JSONObject>): String {
 }
 
 private fun emptyFeatureCollection(): String = """{"type":"FeatureCollection","features":[]}"""
-
-private fun resolveOfflineChartStyle(chartFile: File?, isNightAmoled: Boolean): String {
-    val bgColor = if (isNightAmoled) "#041224" else "#0C4A6E"
-    return when {
-        chartFile != null && chartFile.exists() && chartFile.name.endsWith(".mbtiles") -> """
-            {
-              "version": 8,
-              "name": "BaharOfflineMBTiles",
-              "sources": {
-                "offline_sea": {
-                  "type": "raster",
-                  "url": "mbtiles://${chartFile.absolutePath}",
-                  "tileSize": 256
-                }
-              },
-              "layers": [
-                { "id": "bg", "type": "background", "paint": { "background-color": "$bgColor" } },
-                { "id": "sea_tiles", "type": "raster", "source": "offline_sea" }
-              ]
-            }
-        """.trimIndent()
-        else -> buildFallbackOsmSeamarkStyleJson(isNightAmoled)
-    }
-}

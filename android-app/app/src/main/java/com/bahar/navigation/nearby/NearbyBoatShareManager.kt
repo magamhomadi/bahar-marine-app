@@ -8,12 +8,14 @@ import androidx.core.content.ContextCompat
 import com.bahar.navigation.data.local.WaypointCategory
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
+import com.google.android.gms.common.api.ApiException
 import com.google.android.gms.nearby.Nearby
 import com.google.android.gms.nearby.connection.AdvertisingOptions
 import com.google.android.gms.nearby.connection.ConnectionInfo
 import com.google.android.gms.nearby.connection.ConnectionLifecycleCallback
 import com.google.android.gms.nearby.connection.ConnectionResolution
 import com.google.android.gms.nearby.connection.ConnectionsClient
+import com.google.android.gms.nearby.connection.ConnectionsStatusCodes
 import com.google.android.gms.nearby.connection.DiscoveredEndpointInfo
 import com.google.android.gms.nearby.connection.DiscoveryOptions
 import com.google.android.gms.nearby.connection.EndpointDiscoveryCallback
@@ -177,6 +179,10 @@ class NearbyBoatShareManager(
             )
         }
 
+        // Stop any active advertising/discovery first to prevent 8001/8002 conflicts
+        runCatching { client.stopAdvertising() }
+        runCatching { client.stopDiscovery() }
+
         val advertisingOptions = AdvertisingOptions.Builder()
             .setStrategy(STRATEGY)
             .build()
@@ -186,13 +192,33 @@ class NearbyBoatShareManager(
             connectionLifecycleCallback,
             advertisingOptions
         ).addOnSuccessListener {
-            _uiState.update { it.copy(isAdvertising = true) }
-        }.addOnFailureListener { ex ->
             _uiState.update {
                 it.copy(
-                    isAdvertising = false,
-                    errorMessageAr = "تعذر الإعلان للقوارب: ${ex.localizedMessage ?: "تحقق من تشغيل البلوتوث"}"
+                    isAdvertising = true,
+                    errorMessageAr = null,
+                    statusMessageAr = "البحث والإعلان نشطان للقوارب القريبة..."
                 )
+            }
+        }.addOnFailureListener { ex ->
+            val statusCode = (ex as? ApiException)?.statusCode
+            val isAlreadyAdvertising = statusCode == ConnectionsStatusCodes.STATUS_ALREADY_ADVERTISING ||
+                ex.message?.contains("8001") == true ||
+                ex.message?.contains("STATUS_ALREADY_ADVERTISING") == true
+            if (isAlreadyAdvertising) {
+                _uiState.update {
+                    it.copy(
+                        isAdvertising = true,
+                        errorMessageAr = null,
+                        statusMessageAr = "البحث والإعلان نشطان بالفعل..."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isAdvertising = false,
+                        errorMessageAr = "تعذر الإعلان للقوارب: ${ex.localizedMessage ?: "تحقق من تشغيل البلوتوث"}"
+                    )
+                }
             }
         }
 
@@ -204,13 +230,33 @@ class NearbyBoatShareManager(
             endpointDiscoveryCallback,
             discoveryOptions
         ).addOnSuccessListener {
-            _uiState.update { it.copy(isDiscovering = true) }
-        }.addOnFailureListener { ex ->
             _uiState.update {
                 it.copy(
-                    isDiscovering = false,
-                    errorMessageAr = "تعذر البحث عن قوارب: ${ex.localizedMessage ?: "تحقق من تشغيل البلوتوث والواي فاي"}"
+                    isDiscovering = true,
+                    errorMessageAr = null,
+                    statusMessageAr = "البحث عن القوارب القريبة نشط..."
                 )
+            }
+        }.addOnFailureListener { ex ->
+            val statusCode = (ex as? ApiException)?.statusCode
+            val isAlreadyDiscovering = statusCode == ConnectionsStatusCodes.STATUS_ALREADY_DISCOVERING ||
+                ex.message?.contains("8002") == true ||
+                ex.message?.contains("STATUS_ALREADY_DISCOVERING") == true
+            if (isAlreadyDiscovering) {
+                _uiState.update {
+                    it.copy(
+                        isDiscovering = true,
+                        errorMessageAr = null,
+                        statusMessageAr = "البحث نشط بالفعل..."
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        isDiscovering = false,
+                        errorMessageAr = "تعذر البحث عن قوارب: ${ex.localizedMessage ?: "تحقق من تشغيل البلوتوث والواي فاي"}"
+                    )
+                }
             }
         }
     }

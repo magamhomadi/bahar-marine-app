@@ -140,13 +140,16 @@ fun NearbyShareDialog(
 
                             if (state.isAdvertising || state.isDiscovering || state.connectedCount > 0) {
                                 OutlinedButton(
-                                    onClick = { nearbyManager.stopAll() },
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        nearbyManager.stopAll()
+                                    },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier
-                                        .weight(0.7f)
+                                        .weight(0.9f)
                                         .defaultMinSize(minHeight = 48.dp)
                                 ) {
-                                    Text("إيقاف", maxLines = 1)
+                                    Text("إيقاف البحث", maxLines = 1)
                                 }
                             }
                         }

@@ -17,17 +17,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -36,34 +34,182 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
-import com.bahar.navigation.maps.ChartDownloadStatus
+import com.bahar.navigation.maps.AutoCacheStage
+import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
 import com.bahar.navigation.maps.OfflineMapManager
 
 @Composable
 fun OfflineMapsScreen(
     offlineMapManager: OfflineMapManager,
+    autoCacheManager: AutoOfflineCoastalCacheManager,
+    currentLat: Double,
+    currentLon: Double,
+    hasRealGpsFix: Boolean,
+    isNightAmoled: Boolean,
     onOpenMapTab: () -> Unit
 ) {
     val regions by offlineMapManager.regions.collectAsState()
     val activeChart by offlineMapManager.activeChartFileName.collectAsState()
-    var customChartUrl by remember { mutableStateOf("") }
+    val importError by offlineMapManager.importErrorMessage.collectAsState()
+    val autoCacheState by autoCacheManager.state.collectAsState()
     val haptic = LocalHapticFeedback.current
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
-            val inferred = uri.lastPathSegment?.substringAfterLast('/') ?: "coastal_chart.pmtiles"
-            offlineMapManager.importLocalChartFromUri(uri, inferred)
-            onOpenMapTab()
+            offlineMapManager.importLocalChartFromUri(uri) {
+                onOpenMapTab()
+            }
         }
     }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(14.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        // 1. حالة الخريطة التلقائية المحفوظة لمنطقة الصياد + زر التحديث الفوري عبر OfflineManager
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(),
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "خريطة منطقتي (أوفلاين)",
+                            style = MaterialTheme.typography.titleLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Text(
+                            text = when (autoCacheState.stage) {
+                                AutoCacheStage.READY -> "الخريطة محفوظة ✓"
+                                AutoCacheStage.CACHING -> "${autoCacheState.progressPercent}%"
+                                AutoCacheStage.ERROR -> "غير محفوظة"
+                                AutoCacheStage.IDLE -> "غير محفوظة"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = when (autoCacheState.stage) {
+                                AutoCacheStage.READY -> MaterialTheme.colorScheme.primary
+                                AutoCacheStage.ERROR -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
+                        )
+                    }
+
+                    Text(
+                        text = "تحفظ خريطة OpenStreetMap (السواحل والمدن بالعربية) مع طبقة OpenSeaMap البحرية لنطاق 35 كم حول موقعك للعمل بدون إنترنت.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Text(
+                        text = if (hasRealGpsFix) {
+                            "مركز GPS الحالي: ${"%.4f".format(currentLat)}, ${"%.4f".format(currentLon)}"
+                        } else {
+                            "آخر موقع محفوظ: ${"%.4f".format(currentLat)}, ${"%.4f".format(currentLon)}"
+                        },
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+
+                    if (autoCacheState.stage == AutoCacheStage.CACHING) {
+                        LinearProgressIndicator(
+                            progress = { (autoCacheState.progressPercent / 100f).coerceIn(0f, 1f) },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text(
+                            text = autoCacheState.statusLabelAr.ifBlank { "جارٍ حفظ خريطة المنطقة..." },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else if (autoCacheState.stage == AutoCacheStage.READY) {
+                        val sizeText = "%.1f".format(autoCacheState.sizeMb)
+                        val tilesCount = autoCacheState.completedTiles
+                        Text(
+                            text = if (tilesCount > 0L) {
+                                "الحجم المحفوظ: $sizeText ميجابايت ($tilesCount بلاطة خريطة محققة)"
+                            } else {
+                                "الحجم المحفوظ: $sizeText ميجابايت"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    } else if (autoCacheState.stage == AutoCacheStage.ERROR) {
+                        Text(
+                            text = autoCacheState.errorReasonAr ?: autoCacheState.statusLabelAr,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.error,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
+
+                    Button(
+                        enabled = autoCacheState.stage != AutoCacheStage.CACHING,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            offlineMapManager.setActiveChart(null)
+                            autoCacheManager.ensureCoastalRegionCached(
+                                centerLat = currentLat,
+                                centerLon = currentLon,
+                                isNightAmoled = isNightAmoled,
+                                forceRetry = true
+                            )
+                        },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 48.dp)
+                    ) {
+                        Text(
+                            text = if (autoCacheState.stage == AutoCacheStage.CACHING) {
+                                "جارٍ تحديث خريطة المنطقة (${autoCacheState.progressPercent}%)..."
+                            } else {
+                                "تحديث خريطة منطقتي الآن (أوفلاين)"
+                            },
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+
+                    if (autoCacheState.stage == AutoCacheStage.READY) {
+                        OutlinedButton(
+                            onClick = {
+                                offlineMapManager.setActiveChart(null)
+                                onOpenMapTab()
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp)
+                        ) {
+                            Text("عرض الخريطة المحفوظة", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. قسم منظم لاستيراد ملف خريطة من الهاتف (.mbtiles / .pmtiles)
         item {
             Card(
                 modifier = Modifier
@@ -76,12 +222,12 @@ fun OfflineMapsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "خرائط الساحل بدون إنترنت",
-                        style = MaterialTheme.typography.titleLarge,
+                        text = "استيراد ملف خريطة من الهاتف",
+                        style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "حمّل خريطة منطقتك الساحلية (MBTiles أو PMTiles) قبل الإبحار، أو استورد ملفاً جاهزاً من ذاكرة الهاتف للعمل بدون إنترنت.",
+                        text = "يمكنك استيراد خرائطك البحرية الجاهزة بصيغة .mbtiles أو .pmtiles مباشرة من ذاكرة الهاتف للعمل بدون إنترنت.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -89,6 +235,7 @@ fun OfflineMapsScreen(
                     OutlinedButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            offlineMapManager.clearImportError()
                             importLauncher.launch(arrayOf("*/*"))
                         },
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
@@ -104,82 +251,7 @@ fun OfflineMapsScreen(
                         )
                     }
 
-                    OutlinedTextField(
-                        value = customChartUrl,
-                        onValueChange = { customChartUrl = it },
-                        label = { Text("رابط مباشر لخريطة MBTiles / PMTiles (اختياري)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
-        }
-
-        items(regions, key = { it.id }) { region ->
-            val downloadedMb = region.downloadedBytes / (1024f * 1024f)
-            val totalMb = if (region.totalBytes > 0L) region.totalBytes / (1024f * 1024f) else region.estimatedSizeMb
-            val pct = (region.progressFraction * 100f).toInt()
-            val isActive = activeChart == region.fileName
-
-            Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .animateContentSize(),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = region.titleAr,
-                            fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 8.dp)
-                        )
-                        Text(
-                            text = when {
-                                isActive && region.status == ChartDownloadStatus.DOWNLOADED -> "مفعّلة الآن"
-                                region.status == ChartDownloadStatus.DOWNLOADED -> "جاهزة أوفلاين"
-                                region.status == ChartDownloadStatus.DOWNLOADING -> "$pct%"
-                                region.status == ChartDownloadStatus.PAUSED -> "متوقف مؤقتاً"
-                                else -> "${"%.1f".format(region.estimatedSizeMb)} ميجا"
-                            },
-                            fontFamily = FontFamily.Monospace,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
-
-                    Text(
-                        text = region.subtitleAr,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-
-                    if (region.status == ChartDownloadStatus.DOWNLOADING ||
-                        region.status == ChartDownloadStatus.PAUSED ||
-                        region.status == ChartDownloadStatus.DOWNLOADED
-                    ) {
-                        LinearProgressIndicator(
-                            progress = { region.progressFraction },
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Text(
-                            text = "${"%.1f".format(downloadedMb)} / ${"%.1f".format(totalMb)} ميجابايت ($pct%)",
-                            fontFamily = FontFamily.Monospace,
-                            style = MaterialTheme.typography.labelSmall
-                        )
-                    }
-
-                    region.errorMessage?.let { err ->
+                    importError?.let { err ->
                         Text(
                             text = err,
                             color = MaterialTheme.colorScheme.error,
@@ -188,98 +260,114 @@ fun OfflineMapsScreen(
                         )
                     }
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    if (!activeChart.isNullOrBlank()) {
+                        HorizontalDivider()
+                        OutlinedButton(
+                            onClick = {
+                                offlineMapManager.setActiveChart(null)
+                                onOpenMapTab()
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 44.dp)
+                        ) {
+                            Text(
+                                text = "إيقاف الملف المحلي والعودة لخريطة الساحل الافتراضية",
+                                maxLines = 2,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. الخرائط المحلية المستوردة فعلياً على الهاتف (إن وجدت)
+        if (regions.isNotEmpty()) {
+            item {
+                Text(
+                    text = "ملفات الخرائط المستوردة على جهازك (${regions.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+            }
+
+            items(regions, key = { it.id }) { region ->
+                val isActive = activeChart == region.fileName
+                val fileSizeMb = (region.downloadedBytes / (1024f * 1024f)).coerceAtLeast(0.01f)
+
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .animateContentSize(),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        when (region.status) {
-                            ChartDownloadStatus.DOWNLOADING -> {
-                                OutlinedButton(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                        offlineMapManager.pauseDownload(region.id)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 46.dp)
-                                ) {
-                                    Text("إيقاف مؤقت", maxLines = 2)
-                                }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = region.titleAr,
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 8.dp)
+                            )
+                            Text(
+                                text = if (isActive) "مفعّلة الآن ✓" else "${"%.1f".format(fileSizeMb)} ميجا",
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Text(
+                            text = region.subtitleAr,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    offlineMapManager.setActiveChart(region.fileName)
+                                    onOpenMapTab()
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 46.dp)
+                            ) {
+                                Text(
+                                    text = if (isActive) "عرض على الخريطة" else "تفعيل الخريطة",
+                                    maxLines = 2,
+                                    textAlign = TextAlign.Center
+                                )
                             }
-                            ChartDownloadStatus.DOWNLOADED -> {
-                                Button(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        offlineMapManager.setActiveChart(region.fileName)
-                                        onOpenMapTab()
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 46.dp)
-                                ) {
-                                    Text(
-                                        text = if (isActive) "عرض على الخريطة" else "تفعيل الخريطة",
-                                        maxLines = 2,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        offlineMapManager.deleteChart(region.id)
-                                    },
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        contentColor = MaterialTheme.colorScheme.error
-                                    ),
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 46.dp)
-                                ) {
-                                    Text("حذف", maxLines = 1)
-                                }
-                            }
-                            ChartDownloadStatus.PAUSED -> {
-                                Button(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        offlineMapManager.startOrResumeDownload(region.id, customChartUrl.ifBlank { null })
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 46.dp)
-                                ) {
-                                    Text("استئناف التحميل", maxLines = 2, textAlign = TextAlign.Center)
-                                }
-                                OutlinedButton(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        offlineMapManager.deleteChart(region.id)
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 46.dp)
-                                ) {
-                                    Text("حذف", maxLines = 1)
-                                }
-                            }
-                            else -> {
-                                Button(
-                                    onClick = {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        offlineMapManager.startOrResumeDownload(region.id, customChartUrl.ifBlank { null })
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .defaultMinSize(minHeight = 46.dp)
-                                ) {
-                                    Text(
-                                        text = "تنزيل (${"%.1f".format(region.estimatedSizeMb)} ميجا)",
-                                        maxLines = 2,
-                                        textAlign = TextAlign.Center
-                                    )
-                                }
+                            OutlinedButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    offlineMapManager.deleteChart(region.id)
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 46.dp)
+                            ) {
+                                Text("حذف", maxLines = 1)
                             }
                         }
                     }

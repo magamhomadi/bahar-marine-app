@@ -2,6 +2,7 @@ package com.bahar.navigation.maps
 
 import android.content.Context
 import android.net.Uri
+import android.provider.OpenableColumns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -12,6 +13,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
@@ -55,7 +57,7 @@ class OfflineMapManager(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val activeJobs = mutableMapOf<String, Job>()
 
-    private val _regions = MutableStateFlow(loadInitialRegions())
+    private val _regions = MutableStateFlow(loadLocalChartsOnly())
     val regions: StateFlow<List<CoastalChartRegion>> = _regions.asStateFlow()
 
     private val _activeChartFileName = MutableStateFlow(prefs.getString(KEY_ACTIVE_CHART, null))
@@ -63,6 +65,13 @@ class OfflineMapManager(context: Context) {
 
     private val _savedCustomMapUrl = MutableStateFlow(prefs.getString(KEY_SAVED_CUSTOM_URL, "") ?: "")
     val savedCustomMapUrl: StateFlow<String> = _savedCustomMapUrl.asStateFlow()
+
+    private val _importErrorMessage = MutableStateFlow<String?>(null)
+    val importErrorMessage: StateFlow<String?> = _importErrorMessage.asStateFlow()
+
+    fun clearImportError() {
+        _importErrorMessage.value = null
+    }
 
     fun saveCustomMapUrl(url: String) {
         val cleaned = url.trim()
@@ -99,76 +108,44 @@ class OfflineMapManager(context: Context) {
         return true
     }
 
-    private fun loadInitialRegions(): List<CoastalChartRegion> {
-        val presets = listOf(
-            CoastalChartRegion(
-                id = "arabian_gulf_west",
-                titleAr = "ساحل الخليج العربي (الجبيل - الخبر)",
-                subtitleAr = "خريطة PMTiles تغطي الأعماق والممرات الساحلية",
-                fileName = "arabian_gulf_west.pmtiles",
-                estimatedSizeMb = 28.4f,
-                defaultUrl = "https://build.protomaps.com/20241115.pmtiles"
-            ),
-            CoastalChartRegion(
-                id = "red_sea_central",
-                titleAr = "البحر الأحمر (الحديدة - جدة - ينبع)",
-                subtitleAr = "خريطة الشعاب المرجانية والمراسي الساحلية",
-                fileName = "red_sea_central.pmtiles",
-                estimatedSizeMb = 34.0f,
-                defaultUrl = ""
-            ),
-            CoastalChartRegion(
-                id = "oman_gulf",
-                titleAr = "بحر عُمان والباطنة",
-                subtitleAr = "خط الساحل والمناطق العميقة للصيد",
-                fileName = "oman_gulf.pmtiles",
-                estimatedSizeMb = 24.5f,
-                defaultUrl = ""
-            )
-        )
-
+    private fun loadLocalChartsOnly(): List<CoastalChartRegion> {
+        val files = chartsDir.listFiles() ?: emptyArray()
+        val entries = mutableListOf<CoastalChartRegion>()
         val savedUrl = prefs.getString(KEY_SAVED_CUSTOM_URL, "") ?: ""
-        val customMbtiles = File(chartsDir, "bahar_custom_chart.mbtiles")
-        val customPmtiles = File(chartsDir, "bahar_custom_chart.pmtiles")
-        val customEntry = when {
-            customMbtiles.exists() && customMbtiles.length() > 0L -> CoastalChartRegion(
-                id = CUSTOM_URL_REGION_ID,
-                titleAr = "الخريطة المخصصة من الرابط",
-                subtitleAr = "ملف خريطة مخصص للعمل بدون إنترنت (mbtiles)",
-                fileName = customMbtiles.name,
-                estimatedSizeMb = (customMbtiles.length() / (1024f * 1024f)).coerceAtLeast(0.1f),
-                defaultUrl = savedUrl
-            )
-            customPmtiles.exists() && customPmtiles.length() > 0L -> CoastalChartRegion(
-                id = CUSTOM_URL_REGION_ID,
-                titleAr = "الخريطة المخصصة من الرابط",
-                subtitleAr = "ملف خريطة مخصص للعمل بدون إنترنت (pmtiles)",
-                fileName = customPmtiles.name,
-                estimatedSizeMb = (customPmtiles.length() / (1024f * 1024f)).coerceAtLeast(0.1f),
-                defaultUrl = savedUrl
-            )
-            else -> null
-        }
 
-        val allPresets = if (customEntry != null) listOf(customEntry) + presets else presets
-
-        return allPresets.map { region ->
-            val target = File(chartsDir, region.fileName)
-            val part = File(chartsDir, "${region.fileName}.part")
-            when {
-                target.exists() && target.length() > 0L -> region.copy(
-                    status = ChartDownloadStatus.DOWNLOADED,
-                    downloadedBytes = target.length(),
-                    totalBytes = target.length()
-                )
-                part.exists() && part.length() > 0L -> region.copy(
-                    status = ChartDownloadStatus.PAUSED,
-                    downloadedBytes = part.length(),
-                    totalBytes = (region.estimatedSizeMb * 1024f * 1024f).toLong()
-                )
-                else -> region
+        for (file in files.sortedByDescending { it.lastModified() }) {
+            if (!file.isFile || file.name.endsWith(".part") || file.length() <= 0L) continue
+            val isMbtiles = file.name.endsWith(".mbtiles", ignoreCase = true)
+            val isPmtiles = file.name.endsWith(".pmtiles", ignoreCase = true)
+            if (!isMbtiles && !isPmtiles) continue
+            if (!LocalMapStyles.isValidLocalChartFile(file)) {
+                file.delete()
+                continue
             }
+
+            val isCustomUrl = file.name == "bahar_custom_chart.mbtiles" || file.name == "bahar_custom_chart.pmtiles"
+            val id = if (isCustomUrl) CUSTOM_URL_REGION_ID else "local_${file.name.hashCode()}"
+            val storedDisplay = prefs.getString("$KEY_DISPLAY_NAME_PREFIX${file.name}", null)
+                ?.takeIf { it.isNotBlank() && !it.startsWith("msf:", ignoreCase = true) }
+                ?: cleanDisplayName(file.name)
+            val formatLabel = if (isMbtiles) "MBTiles" else "PMTiles"
+            val sizeMb = (file.length() / (1024f * 1024f)).coerceAtLeast(0.01f)
+
+            entries.add(
+                CoastalChartRegion(
+                    id = id,
+                    titleAr = storedDisplay,
+                    subtitleAr = "ملف خريطة محلي ($formatLabel) · جاهز للعمل أوفلاين",
+                    fileName = file.name,
+                    estimatedSizeMb = sizeMb,
+                    defaultUrl = if (isCustomUrl) savedUrl else "",
+                    status = ChartDownloadStatus.DOWNLOADED,
+                    downloadedBytes = file.length(),
+                    totalBytes = file.length()
+                )
+            )
         }
+        return entries
     }
 
     fun startOrResumeDownload(regionId: String, customUrl: String? = null) {
@@ -180,7 +157,7 @@ class OfflineMapManager(context: Context) {
             updateRegion(regionId) {
                 it.copy(
                     status = ChartDownloadStatus.ERROR,
-                    errorMessage = "أدخل رابط ملف MBTiles / PMTiles أو استورد ملفاً من الهاتف"
+                    errorMessage = "أدخل رابط ملف MBTiles / PMTiles صالح أو استورد ملفاً من الهاتف"
                 )
             }
             return
@@ -252,6 +229,11 @@ class OfflineMapManager(context: Context) {
 
                 if (finalFile.exists()) finalFile.delete()
                 partFile.renameTo(finalFile)
+                if (!LocalMapStyles.isValidLocalChartFile(finalFile)) {
+                    finalFile.delete()
+                    throw IllegalStateException("الملف المحمّل ليس ملف MBTiles أو PMTiles صالحاً")
+                }
+
                 setActiveChart(current.fileName)
                 updateRegion(regionId) {
                     it.copy(
@@ -294,51 +276,144 @@ class OfflineMapManager(context: Context) {
         val region = _regions.value.firstOrNull { it.id == regionId } ?: return
         File(chartsDir, region.fileName).delete()
         File(chartsDir, "${region.fileName}.part").delete()
+        prefs.edit().remove("$KEY_DISPLAY_NAME_PREFIX${region.fileName}").apply()
         if (_activeChartFileName.value == region.fileName) {
             setActiveChart(null)
         }
-        updateRegion(regionId) {
-            it.copy(
-                status = ChartDownloadStatus.NOT_DOWNLOADED,
-                downloadedBytes = 0L,
-                totalBytes = 0L,
-                errorMessage = null
-            )
-        }
+        _regions.update { list -> list.filterNot { it.id == regionId } }
     }
 
-    fun importLocalChartFromUri(uri: Uri, targetFileName: String) {
+    fun importLocalChartFromUri(uri: Uri, onImportedSuccess: () -> Unit = {}) {
+        _importErrorMessage.value = null
         scope.launch {
-            val safeName = if (targetFileName.endsWith(".mbtiles") || targetFileName.endsWith(".pmtiles")) {
-                targetFileName
-            } else {
-                "$targetFileName.pmtiles"
-            }
-            val destFile = File(chartsDir, safeName)
-            runCatching {
+            val resolvedName = resolveRealDisplayName(uri)
+            val tempFile = File(chartsDir, "import_tmp_${System.currentTimeMillis()}.tmp")
+
+            val result = runCatching {
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(destFile).use { output ->
-                        input.copyTo(output, bufferSize = 16 * 1024)
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
                     }
-                } ?: error("تعذر قراءة الملف المختار")
-                setActiveChart(safeName)
-                val customId = "imported_${safeName.hashCode()}"
+                } ?: error("تعذر قراءة الملف المختار من الهاتف")
+
+                val detectedFormat = LocalMapStyles.detectChartFormat(tempFile)
+                val ext = when (detectedFormat) {
+                    LocalMapStyles.ChartFormat.MBTILES -> "mbtiles"
+                    LocalMapStyles.ChartFormat.PMTILES -> "pmtiles"
+                    LocalMapStyles.ChartFormat.UNKNOWN -> error(
+                        "صيغة الملف غير مدعومة. يرجى اختيار ملف خريطة صالح بصيغة .mbtiles أو .pmtiles"
+                    )
+                }
+
+                if (!LocalMapStyles.isValidLocalChartFile(tempFile)) {
+                    error("تعذر فتح ملف الخريطة؛ قد يكون الملف تالفاً أو غير مكتمل")
+                }
+
+                val displayTitle = ensureCleanDisplayTitle(resolvedName, ext)
+                val safeDiskName = sanitizeDiskFileName(displayTitle, ext)
+                val destFile = File(chartsDir, safeDiskName)
+                if (destFile.exists()) destFile.delete()
+                if (!tempFile.renameTo(destFile)) {
+                    tempFile.copyTo(destFile, overwrite = true)
+                    tempFile.delete()
+                }
+
+                prefs.edit().putString("$KEY_DISPLAY_NAME_PREFIX$safeDiskName", displayTitle).apply()
+                setActiveChart(safeDiskName)
+
+                val formatLabel = if (ext == "mbtiles") "MBTiles" else "PMTiles"
                 val importedEntry = CoastalChartRegion(
-                    id = customId,
-                    titleAr = "خريطة محلية: $safeName",
-                    subtitleAr = "تم الاستيراد من ذاكرة الهاتف للعمل أوفلاين",
-                    fileName = safeName,
-                    estimatedSizeMb = (destFile.length() / (1024f * 1024f)).coerceAtLeast(0.1f),
+                    id = "local_${safeDiskName.hashCode()}",
+                    titleAr = displayTitle,
+                    subtitleAr = "ملف خريطة محلي ($formatLabel) · مستورد من الهاتف",
+                    fileName = safeDiskName,
+                    estimatedSizeMb = (destFile.length() / (1024f * 1024f)).coerceAtLeast(0.01f),
                     defaultUrl = "",
                     status = ChartDownloadStatus.DOWNLOADED,
                     downloadedBytes = destFile.length(),
                     totalBytes = destFile.length()
                 )
                 _regions.update { existing ->
-                    listOf(importedEntry) + existing.filterNot { it.fileName == safeName }
+                    listOf(importedEntry) + existing.filterNot { it.fileName == safeDiskName }
+                }
+            }
+
+            result.onFailure { err ->
+                tempFile.delete()
+                _importErrorMessage.value = err.localizedMessage ?: "تعذر استيراد ملف الخريطة"
+            }.onSuccess {
+                withContext(Dispatchers.Main) {
+                    onImportedSuccess()
                 }
             }
         }
+    }
+
+    private fun resolveRealDisplayName(uri: Uri): String {
+        runCatching {
+            appContext.contentResolver.query(
+                uri,
+                arrayOf(OpenableColumns.DISPLAY_NAME),
+                null,
+                null,
+                null
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    if (idx >= 0) {
+                        val name = cursor.getString(idx)?.trim()
+                        if (!name.isNullOrBlank() && !isSystemDocumentId(name)) {
+                            return name
+                        }
+                    }
+                }
+            }
+        }
+        val segment = uri.lastPathSegment?.substringAfterLast('/')?.trim().orEmpty()
+        return if (segment.isNotBlank() && !isSystemDocumentId(segment)) {
+            segment
+        } else {
+            ""
+        }
+    }
+
+    private fun isSystemDocumentId(name: String): Boolean {
+        val lower = name.lowercase()
+        return lower.startsWith("msf:") ||
+            lower.startsWith("primary:") ||
+            lower.startsWith("raw:") ||
+            lower.all { it.isDigit() }
+    }
+
+    private fun ensureCleanDisplayTitle(rawName: String, ext: String): String {
+        val cleaned = rawName
+            .substringAfterLast('/')
+            .substringAfterLast(':')
+            .trim()
+        val base = cleaned
+            .removeSuffix(".mbtiles")
+            .removeSuffix(".MBTILES")
+            .removeSuffix(".pmtiles")
+            .removeSuffix(".PMTILES")
+            .trim()
+        return if (base.isBlank() || base.all { it.isDigit() }) {
+            "خريطة_ساحلية.$ext"
+        } else {
+            "$base.$ext"
+        }
+    }
+
+    private fun sanitizeDiskFileName(displayTitle: String, ext: String): String {
+        val base = displayTitle
+            .substringBeforeLast('.')
+            .replace(Regex("[^A-Za-z0-9._-]"), "_")
+            .trim('_')
+        val prefix = if (base.isNotBlank()) base.take(40) else "chart"
+        return "${prefix}_${(displayTitle.hashCode().toUInt())}.$ext"
+    }
+
+    private fun cleanDisplayName(fileName: String): String {
+        return fileName.removePrefix("local_").ifBlank { fileName }
     }
 
     fun setActiveChart(fileName: String?) {
@@ -348,16 +423,9 @@ class OfflineMapManager(context: Context) {
 
     fun resolveActiveChartFile(): File? {
         val preferred = _activeChartFileName.value
-        if (!preferred.isNullOrBlank()) {
-            val f = File(chartsDir, preferred)
-            if (f.exists() && f.length() > 0L) return f
-        }
-        return chartsDir.listFiles()
-            ?.firstOrNull {
-                !it.name.endsWith(".part") &&
-                    (it.name.endsWith(".mbtiles") || it.name.endsWith(".pmtiles")) &&
-                    it.length() > 0L
-            }
+        if (preferred.isNullOrBlank()) return null
+        val f = File(chartsDir, preferred)
+        return if (LocalMapStyles.isValidLocalChartFile(f)) f else null
     }
 
     private fun updateRegion(regionId: String, transform: (CoastalChartRegion) -> CoastalChartRegion) {
@@ -370,6 +438,7 @@ class OfflineMapManager(context: Context) {
         private const val PREFS_NAME = "bahar_offline_charts"
         private const val KEY_ACTIVE_CHART = "active_chart_file"
         private const val KEY_SAVED_CUSTOM_URL = "saved_custom_map_url"
+        private const val KEY_DISPLAY_NAME_PREFIX = "chart_display_name_"
         const val CUSTOM_URL_REGION_ID = "custom_link_chart"
     }
 }

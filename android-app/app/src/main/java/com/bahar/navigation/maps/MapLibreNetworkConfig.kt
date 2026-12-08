@@ -13,7 +13,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 object MapLibreNetworkConfig {
     private const val TAG = "BaharMapNetwork"
-    const val USER_AGENT = "BaharMarineApp/1.5 (Android)"
+    const val USER_AGENT = "BaharMarineApp/1.5 (Android; OffshoreMarineNavigation)"
     private const val HTTP_CACHE_BYTES = 50L * 1024L * 1024L // 50 MB disk cache
 
     private val mapLibreInitialized = AtomicBoolean(false)

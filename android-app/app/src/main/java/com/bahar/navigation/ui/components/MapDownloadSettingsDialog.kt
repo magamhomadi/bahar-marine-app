@@ -193,7 +193,7 @@ fun MapDownloadSettingsDialog(
                         urlErrorMessage = null
                     },
                     label = { Text("رابط تحميل الخريطة") },
-                    placeholder = { Text(DEFAULT_PRESET_MAP_URL) },
+                    placeholder = { Text("https://example.com/coast.mbtiles") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -304,4 +304,4 @@ fun MapDownloadSettingsDialog(
     )
 }
 
-private const val DEFAULT_PRESET_MAP_URL = "https://build.protomaps.com/20241115.pmtiles"
+private const val DEFAULT_PRESET_MAP_URL = ""

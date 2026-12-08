@@ -724,10 +724,18 @@ private fun BaharRootApp(
                         onSwitchToMap = { activeView = BaharViewMode.MAP }
                     )
 
-                    BaharViewMode.OFFLINE_MAPS -> OfflineMapsScreen(
-                        offlineMapManager = offlineMapManager,
-                        onOpenMapTab = { activeView = BaharViewMode.MAP }
-                    )
+                    BaharViewMode.OFFLINE_MAPS -> {
+                        val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+                        OfflineMapsScreen(
+                            offlineMapManager = offlineMapManager,
+                            autoCacheManager = autoCacheManager,
+                            currentLat = validFix?.latitude ?: initialAnchorLat,
+                            currentLon = validFix?.longitude ?: initialAnchorLon,
+                            hasRealGpsFix = validFix != null,
+                            isNightAmoled = isNightAmoled,
+                            onOpenMapTab = { activeView = BaharViewMode.MAP }
+                        )
+                    }
 
                     BaharViewMode.WAYPOINTS -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),

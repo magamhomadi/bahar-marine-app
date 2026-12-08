@@ -30,6 +30,9 @@ data class AutoCacheUiState(
     val stage: AutoCacheStage = AutoCacheStage.IDLE,
     val progressPercent: Int = 0,
     val sizeMb: Float = 0f,
+    val completedTiles: Long = 0L,
+    val centerLat: Double? = null,
+    val centerLon: Double? = null,
     val statusLabelAr: String = "",
     val errorReasonAr: String? = null
 )
@@ -79,10 +82,10 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     }
 
     fun styleUrlForTheme(isNightAmoled: Boolean): String {
-        return if (isNightAmoled) STYLE_URL_NIGHT else STYLE_URL_DAY
+        return LocalMapStyles.ensureOfflineStyleFileUrl(appContext, isNightAmoled)
     }
 
-    private fun verifyExistingOfflineCache() {
+    fun verifyExistingOfflineCache() {
         runCatching {
             MapLibreNetworkConfig.ensureConfigured(appContext)
             val offlineManager = OfflineManager.getInstance(appContext)
@@ -92,10 +95,18 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                 override fun onList(offlineRegions: Array<OfflineRegion>?) {
                     val regions = offlineRegions ?: emptyArray()
                     var matchingAuto: OfflineRegion? = null
+                    var metaLat: Double? = null
+                    var metaLon: Double? = null
+
                     for (r in regions) {
                         val meta = runCatching { String(r.metadata, Charsets.UTF_8) }.getOrDefault("")
-                        if (meta.contains("bahar_auto_35km") || meta.contains("bahar_auto_40km")) {
+                        if (meta.contains("bahar_auto_osm_35km")) {
                             matchingAuto = r
+                            runCatching {
+                                val obj = JSONObject(meta)
+                                metaLat = obj.optDouble("lat").takeIf { !it.isNaN() }
+                                metaLon = obj.optDouble("lon").takeIf { !it.isNaN() }
+                            }
                         }
                     }
 
@@ -111,6 +122,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                                 status.isComplete &&
                                 status.requiredResourceCount > 0L &&
                                 status.completedResourceCount >= status.requiredResourceCount &&
+                                status.completedTileCount > 0L &&
                                 status.completedResourceSize > MIN_VALID_CACHE_BYTES
                             if (reallyComplete && status != null) {
                                 verifiedExistingCache = true
@@ -119,6 +131,9 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                                     stage = AutoCacheStage.READY,
                                     progressPercent = 100,
                                     sizeMb = mb,
+                                    completedTiles = status.completedTileCount,
+                                    centerLat = metaLat,
+                                    centerLon = metaLon,
                                     statusLabelAr = "الخريطة محفوظة ✓"
                                 )
                             } else {
@@ -143,9 +158,10 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     }
 
     /**
-     * Downloads and caches a safe 35 km coastal bounding box (minZoom=8.0, maxZoom=14.0)
-     * ONLY after the map style finished loading and a genuine non-zero GPS fix exists.
-     * Never reports "الخريطة محفوظة ✓" until OfflineRegionStatus reaches 100% completion.
+     * Downloads and caches a 35 km coastal bounding box (zoom 8.0..14.0) using the local
+     * OpenStreetMap + OpenSeaMap raster style JSON.
+     * Never reports "الخريطة محفوظة ✓" until OfflineRegionStatus reaches verified 100% completion
+     * with non-empty tile count and size.
      */
     fun ensureCoastalRegionCached(
         centerLat: Double,
@@ -176,12 +192,14 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         }
 
         if (!isOnline()) {
-            if (!verifiedExistingCache) {
+            if (!verifiedExistingCache || forceRetry) {
                 _state.value = AutoCacheUiState(
                     stage = AutoCacheStage.ERROR,
                     progressPercent = 0,
-                    statusLabelAr = "تعذر الحفظ التلقائي بدون إنترنت",
-                    errorReasonAr = "لا يوجد اتصال بالشبكة"
+                    centerLat = centerLat,
+                    centerLon = centerLon,
+                    statusLabelAr = "تعذر تحديث الخريطة بدون إنترنت",
+                    errorReasonAr = "لا يوجد اتصال بالشبكة لتحميل المنطقة"
                 )
             }
             return
@@ -250,7 +268,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         )
 
         val metaJson = JSONObject().apply {
-            put("kind", "bahar_auto_35km")
+            put("kind", "bahar_auto_osm_35km")
             put("lat", centerLat)
             put("lon", centerLon)
             put("ts", System.currentTimeMillis())
@@ -260,6 +278,8 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         _state.value = AutoCacheUiState(
             stage = AutoCacheStage.CACHING,
             progressPercent = 0,
+            centerLat = centerLat,
+            centerLon = centerLon,
             statusLabelAr = "جارٍ حفظ خريطة الساحل...",
             errorReasonAr = null
         )
@@ -283,6 +303,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                             val trulyComplete = status.isComplete &&
                                 total > 0L &&
                                 done >= total &&
+                                status.completedTileCount > 0L &&
                                 status.completedResourceSize > MIN_VALID_CACHE_BYTES
 
                             if (trulyComplete) {
@@ -298,6 +319,9 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                                     stage = AutoCacheStage.READY,
                                     progressPercent = 100,
                                     sizeMb = sizeMb,
+                                    completedTiles = status.completedTileCount,
+                                    centerLat = centerLat,
+                                    centerLon = centerLon,
                                     statusLabelAr = "الخريطة محفوظة ✓",
                                     errorReasonAr = null
                                 )
@@ -307,6 +331,9 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                                     stage = AutoCacheStage.CACHING,
                                     progressPercent = displayPct,
                                     sizeMb = sizeMb,
+                                    completedTiles = status.completedTileCount,
+                                    centerLat = centerLat,
+                                    centerLon = centerLon,
                                     statusLabelAr = if (total > 0L) {
                                         "حفظ خريطة الساحل $displayPct%"
                                     } else {
@@ -323,6 +350,8 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                             _state.value = AutoCacheUiState(
                                 stage = AutoCacheStage.ERROR,
                                 progressPercent = 0,
+                                centerLat = centerLat,
+                                centerLon = centerLon,
                                 statusLabelAr = "فشل حفظ الخريطة (${error.reason})",
                                 errorReasonAr = error.message
                             )
@@ -335,6 +364,8 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                             _state.value = AutoCacheUiState(
                                 stage = AutoCacheStage.ERROR,
                                 progressPercent = 0,
+                                centerLat = centerLat,
+                                centerLon = centerLon,
                                 statusLabelAr = "تجاوزت المنطقة الحد ($limit قطعة)",
                                 errorReasonAr = "تم الوصول إلى الحد الأقصى لحفظ المقاطع"
                             )
@@ -349,6 +380,8 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                     _state.value = AutoCacheUiState(
                         stage = AutoCacheStage.ERROR,
                         progressPercent = 0,
+                        centerLat = centerLat,
+                        centerLon = centerLon,
                         statusLabelAr = "تعذر بدء حفظ الخريطة",
                         errorReasonAr = error
                     )
@@ -359,21 +392,17 @@ class AutoOfflineCoastalCacheManager(context: Context) {
 
     companion object {
         private const val TAG = "BaharOfflineCache"
-        private const val PREFS_NAME = "bahar_auto_coastal_cache_v3"
+        private const val PREFS_NAME = "bahar_auto_coastal_cache_v4"
         private const val KEY_LAST_LAT = "last_lat"
         private const val KEY_LAST_LON = "last_lon"
         private const val KEY_LAST_STYLE = "last_style"
         private const val KEY_FIRST_RUN_SEEN = "first_run_prompt_seen"
 
-        // Safe 35 km radius (within 30-40 km) and zoom 8.0 .. 14.0
         private const val AUTO_RADIUS_METERS = 35_000.0
         private const val RECACHE_THRESHOLD_METERS = 20_000.0
         private const val MIN_AUTO_ZOOM = 8.0
         private const val MAX_AUTO_ZOOM = 14.0
-        private const val MAX_TILES_PER_DOWNLOAD = 4_000L
+        private const val MAX_TILES_PER_DOWNLOAD = 6_000L
         private const val MIN_VALID_CACHE_BYTES = 50_000L
-
-        const val STYLE_URL_DAY = "https://tiles.openfreemap.org/styles/liberty"
-        const val STYLE_URL_NIGHT = "https://tiles.openfreemap.org/styles/fiord"
     }
 }
