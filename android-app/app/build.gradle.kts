@@ -13,8 +13,12 @@ android {
         applicationId = "com.bahar.navigation"
         minSdk = 26
         targetSdk = 35
-        versionCode = (project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 14
-        versionName = (project.findProperty("VERSION_NAME") as String?) ?: "1.4.0"
+        versionCode = maxOf((project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 16, 16)
+        versionName = (project.findProperty("VERSION_NAME") as String?)?.takeIf { it != "1.3.0" && it != "1.4.0" } ?: "1.5.0"
+
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
 
         val activationSecret = System.getenv("ACTIVATION_SECRET")
             ?: (project.findProperty("ACTIVATION_SECRET") as String?)
@@ -43,18 +47,15 @@ android {
                 keyPassword = System.getenv("KEY_PASSWORD")
                 enableV1Signing = true
                 enableV2Signing = true
+                enableV3Signing = true
             }
         }
     }
 
     buildTypes {
         release {
-            isMinifyEnabled = true
-            isShrinkResources = true
-            proguardFiles(
-                getDefaultProguardFile("proguard-android-optimize.txt"),
-                "proguard-rules.pro"
-            )
+            isMinifyEnabled = false
+            isShrinkResources = false
             val releaseSigning = signingConfigs.findByName("release")
             if (releaseSigning?.storeFile != null) {
                 signingConfig = releaseSigning
@@ -87,9 +88,8 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
-    implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
-    implementation(libs.androidx.material.icons.extended)
+    implementation(libs.androidx.material.icons.core)
 
     // Offline Room Database
     implementation(libs.androidx.room.runtime)

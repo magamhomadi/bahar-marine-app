@@ -24,10 +24,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.AddLocationAlt
-import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
@@ -87,6 +84,7 @@ import com.bahar.navigation.maps.MapLibreNetworkConfig
 import com.bahar.navigation.maps.OfflineMapManager
 import com.bahar.navigation.nearby.NearbyBoatShareManager
 import com.bahar.navigation.service.TrackRecordingService
+import com.bahar.navigation.ui.components.BaharIcons
 import com.bahar.navigation.ui.components.MarineInfoBar
 import com.bahar.navigation.ui.components.NearbyShareDialog
 import com.bahar.navigation.ui.components.UpgradeGateDialog
@@ -108,7 +106,7 @@ enum class BaharViewMode {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        MapLibreNetworkConfig.ensureConfigured()
+        MapLibreNetworkConfig.ensureConfigured(this)
         val db = AppDatabase.getInstance(this)
         val subscriptionManager = SubscriptionManager(this)
         val gpsEngine = OfflineGpsEngine(this)
@@ -453,7 +451,7 @@ private fun BaharRootApp(
                                     .height(42.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.AddLocationAlt,
+                                    imageVector = BaharIcons.AddLocation,
                                     contentDescription = null,
                                     modifier = Modifier
                                         .size(16.dp)
@@ -513,7 +511,7 @@ private fun BaharRootApp(
                                     .height(42.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.BluetoothConnected,
+                                    imageVector = BaharIcons.BluetoothBoat,
                                     contentDescription = null,
                                     modifier = Modifier
                                         .size(16.dp)
@@ -539,7 +537,7 @@ private fun BaharRootApp(
                                     modifier = Modifier.size(38.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.FilterList,
+                                        imageVector = BaharIcons.FilterLayers,
                                         contentDescription = "الفلترة والطبقة",
                                         tint = if (activeMapFilter != MarineMapFilter.ALL) {
                                             MaterialTheme.colorScheme.secondary

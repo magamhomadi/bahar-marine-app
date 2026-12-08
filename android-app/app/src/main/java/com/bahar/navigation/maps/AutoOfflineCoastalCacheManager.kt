@@ -25,10 +25,12 @@ import kotlin.math.cos
 import kotlin.math.roundToInt
 
 object MapLibreNetworkConfig {
-    const val USER_AGENT = "BaharMarineApp/1.4 (Android; com.bahar.navigation)"
+    const val USER_AGENT = "BaharMarineApp/1.5 (Android; com.bahar.navigation)"
     private val configured = AtomicBoolean(false)
 
-    fun ensureConfigured() {
+    fun ensureConfigured(context: Context) {
+        // MapLibre.getInstance MUST run before HttpRequestUtil.setOkHttpClient to load native libs & global context
+        runCatching { MapLibre.getInstance(context.applicationContext) }
         if (!configured.compareAndSet(false, true)) return
         val client = OkHttpClient.Builder()
             .connectTimeout(20, TimeUnit.SECONDS)
@@ -42,7 +44,7 @@ object MapLibreNetworkConfig {
                 }
             )
             .build()
-        HttpRequestUtil.setOkHttpClient(client)
+        runCatching { HttpRequestUtil.setOkHttpClient(client) }
     }
 }
 
@@ -75,7 +77,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     private var verifiedExistingCache = false
 
     init {
-        MapLibreNetworkConfig.ensureConfigured()
+        MapLibreNetworkConfig.ensureConfigured(appContext)
         verifyExistingOfflineCache()
     }
 
@@ -93,8 +95,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
 
     private fun verifyExistingOfflineCache() {
         runCatching {
-            MapLibreNetworkConfig.ensureConfigured()
-            MapLibre.getInstance(appContext)
+            MapLibreNetworkConfig.ensureConfigured(appContext)
             val offlineManager = OfflineManager.getInstance(appContext)
             offlineManager.setOfflineMapboxTileCountLimit(MAX_TILES_PER_DOWNLOAD)
 
@@ -179,8 +180,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         if (!isOnline()) return
 
         cachingInProgress = true
-        MapLibreNetworkConfig.ensureConfigured()
-        runCatching { MapLibre.getInstance(appContext) }
+        MapLibreNetworkConfig.ensureConfigured(appContext)
         val offlineManager = OfflineManager.getInstance(appContext)
         offlineManager.setOfflineMapboxTileCountLimit(MAX_TILES_PER_DOWNLOAD)
 

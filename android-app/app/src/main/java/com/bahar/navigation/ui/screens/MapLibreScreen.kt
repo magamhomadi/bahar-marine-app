@@ -17,9 +17,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.MyLocation
-import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -61,9 +58,9 @@ import com.bahar.navigation.maps.AutoCacheUiState
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
 import com.bahar.navigation.maps.MapLibreNetworkConfig
 import com.bahar.navigation.nearby.SharedMarinePacket
+import com.bahar.navigation.ui.components.BaharIcons
 import org.json.JSONArray
 import org.json.JSONObject
-import org.maplibre.android.MapLibre
 import org.maplibre.android.annotations.MarkerOptions
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
@@ -132,8 +129,7 @@ fun MapLibreScreen(
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
 
     val mapView = remember {
-        MapLibreNetworkConfig.ensureConfigured()
-        MapLibre.getInstance(context)
+        MapLibreNetworkConfig.ensureConfigured(context)
         MapView(context).apply {
             onCreate(null)
         }
@@ -467,7 +463,7 @@ fun MapLibreScreen(
                 .padding(start = 14.dp, bottom = if (selectedPoint != null) 210.dp else 18.dp)
         ) {
             Icon(
-                imageVector = Icons.Default.MyLocation,
+                imageVector = BaharIcons.MyLocationTarget,
                 contentDescription = "تحديد موقع القارب"
             )
         }
@@ -602,7 +598,7 @@ fun MapLibreScreen(
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Explore,
+                                    imageVector = BaharIcons.CompassExplore,
                                     contentDescription = null,
                                     modifier = Modifier.padding(end = 6.dp)
                                 )
@@ -620,7 +616,7 @@ fun MapLibreScreen(
                                 shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(
-                                    imageVector = Icons.Default.Share,
+                                    imageVector = BaharIcons.SharePoint,
                                     contentDescription = null,
                                     modifier = Modifier.padding(end = 4.dp)
                                 )
