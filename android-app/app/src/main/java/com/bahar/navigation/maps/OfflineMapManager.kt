@@ -142,6 +142,7 @@ class OfflineMapManager(context: Context) {
                 connection = (URL(downloadUrl).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 15_000
                     readTimeout = 20_000
+                    setRequestProperty("User-Agent", MapLibreNetworkConfig.USER_AGENT)
                     if (existingBytes > 0L) {
                         setRequestProperty("Range", "bytes=$existingBytes-")
                     }

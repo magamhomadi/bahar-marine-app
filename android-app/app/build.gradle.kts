@@ -98,6 +98,7 @@ dependencies {
 
     // MapLibre Offline Maps + Location + Nearby Boat-to-Boat Sharing
     implementation(libs.maplibre.android)
+    implementation(libs.okhttp)
     implementation(libs.play.services.location)
     implementation(libs.play.services.nearby)
     implementation(libs.kotlinx.coroutines.android)

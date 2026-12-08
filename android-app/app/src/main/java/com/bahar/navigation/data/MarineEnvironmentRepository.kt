@@ -185,6 +185,7 @@ class MarineEnvironmentRepository(context: Context) {
             connectTimeout = 9000
             readTimeout = 9000
             requestMethod = "GET"
+            setRequestProperty("User-Agent", "BaharMarineApp/1.4 (Android; com.bahar.navigation)")
         }
         return try {
             val code = conn.responseCode

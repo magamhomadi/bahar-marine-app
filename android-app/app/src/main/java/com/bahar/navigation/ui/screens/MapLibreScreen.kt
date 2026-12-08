@@ -59,6 +59,7 @@ import com.bahar.navigation.location.OfflineGpsEngine
 import com.bahar.navigation.maps.AutoCacheStage
 import com.bahar.navigation.maps.AutoCacheUiState
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
+import com.bahar.navigation.maps.MapLibreNetworkConfig
 import com.bahar.navigation.nearby.SharedMarinePacket
 import org.json.JSONArray
 import org.json.JSONObject
@@ -69,12 +70,14 @@ import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
+import org.maplibre.android.style.expressions.Expression
 import org.maplibre.android.style.layers.CircleLayer
 import org.maplibre.android.style.layers.FillLayer
 import org.maplibre.android.style.layers.LineLayer
 import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.RasterLayer
+import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
 import org.maplibre.android.style.sources.RasterSource
 import org.maplibre.android.style.sources.TileSet
@@ -124,12 +127,12 @@ fun MapLibreScreen(
     var appliedStyleSignature by remember { mutableStateOf<String?>(null) }
     var markerRenderSignature by remember { mutableStateOf<String?>(null) }
     var followBoatCamera by remember { mutableStateOf(true) }
-    var hasCenteredInitially by remember { mutableStateOf(false) }
+    var hasCenteredOnRealGps by remember { mutableStateOf(false) }
     var selectedPoint by remember { mutableStateOf<SelectedMapPoint?>(null) }
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
-    var forceFallbackOfflineStyle by remember { mutableStateOf(false) }
 
     val mapView = remember {
+        MapLibreNetworkConfig.ensureConfigured()
         MapLibre.getInstance(context)
         MapView(context).apply {
             onCreate(null)
@@ -146,31 +149,26 @@ fun MapLibreScreen(
         }
     }
 
-    // Trigger silent background 80km coastal cache when online
+    // Trigger genuine 40km OfflineManager download once real GPS coordinates are known (or coast default after check)
     LaunchedEffect(currentFix?.latitude, currentFix?.longitude, isNightAmoled) {
-        val lat = currentFix?.latitude ?: DEFAULT_COAST_LAT
-        val lon = currentFix?.longitude ?: DEFAULT_COAST_LON
-        autoCacheManager.ensureCoastalRegionCached(lat, lon, isNightAmoled)
+        val fix = currentFix ?: return@LaunchedEffect
+        autoCacheManager.ensureCoastalRegionCached(fix.latitude, fix.longitude, isNightAmoled)
     }
 
-    val styleSignature = remember(activeChartFile?.absolutePath, isNightAmoled, forceFallbackOfflineStyle) {
+    val styleSignature = remember(activeChartFile?.absolutePath, isNightAmoled) {
         val mode = if (isNightAmoled) "night" else "day"
-        when {
-            activeChartFile != null && activeChartFile.exists() -> "chart:${activeChartFile.absolutePath}:$mode"
-            !forceFallbackOfflineStyle && (autoCacheManager.isOnline() || autoCacheManager.hasCachedRegion()) ->
-                "live:$mode"
-            else -> "fallback:$mode"
+        if (activeChartFile != null && activeChartFile.exists()) {
+            "chart:${activeChartFile.absolutePath}:$mode"
+        } else {
+            "openfreemap:$mode"
         }
     }
 
     fun buildTargetStyleBuilder(): Style.Builder {
-        return when {
-            activeChartFile != null && activeChartFile.exists() ->
-                Style.Builder().fromJson(resolveOfflineChartStyle(activeChartFile, isNightAmoled))
-            !forceFallbackOfflineStyle && (autoCacheManager.isOnline() || autoCacheManager.hasCachedRegion()) ->
-                Style.Builder().fromUri(autoCacheManager.styleUrlForTheme(isNightAmoled))
-            else ->
-                Style.Builder().fromJson(resolveOfflineChartStyle(null, isNightAmoled))
+        return if (activeChartFile != null && activeChartFile.exists()) {
+            Style.Builder().fromJson(resolveOfflineChartStyle(activeChartFile, isNightAmoled))
+        } else {
+            Style.Builder().fromUri(autoCacheManager.styleUrlForTheme(isNightAmoled))
         }
     }
 
@@ -178,11 +176,6 @@ fun MapLibreScreen(
         AndroidView(
             factory = {
                 mapView.apply {
-                    addOnDidFailLoadingMapListener {
-                        if (!forceFallbackOfflineStyle && activeChartFile == null) {
-                            forceFallbackOfflineStyle = true
-                        }
-                    }
                     getMapAsync { map ->
                         mapInstance = map
                         map.addOnCameraMoveStartedListener { reason ->
@@ -190,15 +183,23 @@ fun MapLibreScreen(
                                 followBoatCamera = false
                             }
                         }
+                        val initialLat = currentFix?.latitude ?: DEFAULT_COAST_LAT
+                        val initialLon = currentFix?.longitude ?: DEFAULT_COAST_LON
                         map.moveCamera(
                             CameraUpdateFactory.newLatLngZoom(
-                                LatLng(currentFix?.latitude ?: DEFAULT_COAST_LAT, currentFix?.longitude ?: DEFAULT_COAST_LON),
-                                11.8
+                                LatLng(initialLat, initialLon),
+                                COASTAL_DEFAULT_ZOOM
                             )
                         )
+                        if (currentFix != null) {
+                            hasCenteredOnRealGps = true
+                        }
                         appliedStyleSignature = styleSignature
                         map.setStyle(buildTargetStyleBuilder()) { style ->
-                            enhanceMarineStyleLayers(style, isNightAmoled, useLiveSeamarks = !forceFallbackOfflineStyle && activeChartFile == null)
+                            enhanceMarineStyleLayers(
+                                style = style,
+                                useLiveSeamarks = activeChartFile == null
+                            )
                             ensureMarineOverlayLayers(style)
                         }
                     }
@@ -212,8 +213,7 @@ fun MapLibreScreen(
                         map.setStyle(buildTargetStyleBuilder()) { style ->
                             enhanceMarineStyleLayers(
                                 style = style,
-                                isNightAmoled = isNightAmoled,
-                                useLiveSeamarks = !forceFallbackOfflineStyle && activeChartFile == null
+                                useLiveSeamarks = activeChartFile == null
                             )
                             ensureMarineOverlayLayers(style)
                             updateMarineGeoJsonSources(
@@ -241,15 +241,25 @@ fun MapLibreScreen(
                         trackPoints = trackPoints
                     )
 
-                    if (currentFix != null && (followBoatCamera || !hasCenteredInitially)) {
-                        hasCenteredInitially = true
-                        val targetZoom = if (map.cameraPosition.zoom < 10.5) 12.8 else map.cameraPosition.zoom
-                        map.animateCamera(
-                            CameraUpdateFactory.newLatLngZoom(
-                                LatLng(currentFix.latitude, currentFix.longitude),
-                                targetZoom
+                    if (currentFix != null) {
+                        if (!hasCenteredOnRealGps) {
+                            hasCenteredOnRealGps = true
+                            followBoatCamera = true
+                            map.animateCamera(
+                                CameraUpdateFactory.newLatLngZoom(
+                                    LatLng(currentFix.latitude, currentFix.longitude),
+                                    COASTAL_DEFAULT_ZOOM
+                                )
                             )
-                        )
+                        } else if (followBoatCamera) {
+                            val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+                            map.animateCamera(
+                                CameraUpdateFactory.newLatLngZoom(
+                                    LatLng(currentFix.latitude, currentFix.longitude),
+                                    targetZoom
+                                )
+                            )
+                        }
                     }
 
                     val filteredWaypoints = filterWaypointsForMap(waypoints, activeFilter)
@@ -299,7 +309,7 @@ fun MapLibreScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Subtle Top Non-Blocking Status Banners (Auto-Cache Pill, Active Track Pill, <200m Hazard, SOS Alert)
+        // Subtle Top Non-Blocking Status Banners (Real Auto-Cache Status, Active Track Pill, <200m Hazard, SOS Alert)
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -314,7 +324,7 @@ fun MapLibreScreen(
             ) {
                 if (autoCacheState.statusLabelAr.isNotBlank()) {
                     Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
                         shape = RoundedCornerShape(8.dp),
                         tonalElevation = 2.dp
                     ) {
@@ -322,10 +332,10 @@ fun MapLibreScreen(
                             text = autoCacheState.statusLabelAr,
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.SemiBold,
-                            color = if (autoCacheState.stage == AutoCacheStage.READY) {
-                                MaterialTheme.colorScheme.primary
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
+                            color = when (autoCacheState.stage) {
+                                AutoCacheStage.READY -> MaterialTheme.colorScheme.primary
+                                AutoCacheStage.ERROR -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurface
                             },
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
@@ -434,7 +444,10 @@ fun MapLibreScreen(
                 val fix = currentFix
                 if (fix != null) {
                     mapInstance?.animateCamera(
-                        CameraUpdateFactory.newLatLngZoom(LatLng(fix.latitude, fix.longitude), 13.2)
+                        CameraUpdateFactory.newLatLngZoom(
+                            LatLng(fix.latitude, fix.longitude),
+                            COASTAL_DEFAULT_ZOOM
+                        )
                     )
                 }
             },
@@ -638,6 +651,7 @@ fun MapLibreScreen(
 
 private const val DEFAULT_COAST_LAT = 27.01
 private const val DEFAULT_COAST_LON = 49.66
+private const val COASTAL_DEFAULT_ZOOM = 11.5
 
 private fun filterWaypointsForMap(
     waypoints: List<WaypointEntity>,
@@ -666,15 +680,20 @@ private fun filterZonesForMap(
 
 private fun enhanceMarineStyleLayers(
     style: Style,
-    isNightAmoled: Boolean,
     useLiveSeamarks: Boolean
 ) {
-    // High-contrast sun-readable sea tinting for daylight vs night marine reading
-    val waterLayer = style.getLayer("water") as? FillLayer
-    waterLayer?.setProperties(
-        PropertyFactory.fillColor(if (isNightAmoled) "#041629" else "#7CC7F8")
+    // Prioritize Arabic labels (["coalesce", ["get", "name:ar"], ["get", "name"]]) across all map symbol layers
+    val arabicFirstExpression = Expression.coalesce(
+        Expression.get("name:ar"),
+        Expression.get("name")
     )
+    for (layer in style.layers) {
+        if (layer is SymbolLayer && !layer.id.startsWith("bahar_") && !layer.textField.isNull) {
+            layer.setProperties(PropertyFactory.textField(arabicFirstExpression))
+        }
+    }
 
+    // Add OpenSeaMap marine seamarks overlay (buoys, lighthouses, harbor markers)
     if (useLiveSeamarks && style.getSource("openseamap_seamarks") == null) {
         runCatching {
             val seamarkTileSet = TileSet(
@@ -684,7 +703,7 @@ private fun enhanceMarineStyleLayers(
             style.addSource(RasterSource("openseamap_seamarks", seamarkTileSet, 256))
             style.addLayer(
                 RasterLayer("openseamap_layer", "openseamap_seamarks").withProperties(
-                    PropertyFactory.rasterOpacity(0.92f)
+                    PropertyFactory.rasterOpacity(0.95f)
                 )
             )
         }

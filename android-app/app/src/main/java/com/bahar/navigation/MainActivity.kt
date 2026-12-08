@@ -83,6 +83,7 @@ import com.bahar.navigation.location.MarineCompassEngine
 import com.bahar.navigation.location.MarineLocationFix
 import com.bahar.navigation.location.OfflineGpsEngine
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
+import com.bahar.navigation.maps.MapLibreNetworkConfig
 import com.bahar.navigation.maps.OfflineMapManager
 import com.bahar.navigation.nearby.NearbyBoatShareManager
 import com.bahar.navigation.service.TrackRecordingService
@@ -107,6 +108,7 @@ enum class BaharViewMode {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        MapLibreNetworkConfig.ensureConfigured()
         val db = AppDatabase.getInstance(this)
         val subscriptionManager = SubscriptionManager(this)
         val gpsEngine = OfflineGpsEngine(this)
