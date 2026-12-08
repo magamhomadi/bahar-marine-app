@@ -61,6 +61,44 @@ class OfflineMapManager(context: Context) {
     private val _activeChartFileName = MutableStateFlow(prefs.getString(KEY_ACTIVE_CHART, null))
     val activeChartFileName: StateFlow<String?> = _activeChartFileName.asStateFlow()
 
+    private val _savedCustomMapUrl = MutableStateFlow(prefs.getString(KEY_SAVED_CUSTOM_URL, "") ?: "")
+    val savedCustomMapUrl: StateFlow<String> = _savedCustomMapUrl.asStateFlow()
+
+    fun saveCustomMapUrl(url: String) {
+        val cleaned = url.trim()
+        prefs.edit().putString(KEY_SAVED_CUSTOM_URL, cleaned).apply()
+        _savedCustomMapUrl.value = cleaned
+    }
+
+    fun startCustomUrlDownload(rawUrl: String): Boolean {
+        val url = rawUrl.trim()
+        if (!url.startsWith("https://") && !url.startsWith("http://")) {
+            return false
+        }
+        saveCustomMapUrl(url)
+        val ext = if (url.substringBefore('?').endsWith(".mbtiles", ignoreCase = true)) {
+            "mbtiles"
+        } else {
+            "pmtiles"
+        }
+        val fileName = "bahar_custom_chart.$ext"
+        val customId = CUSTOM_URL_REGION_ID
+        val existing = _regions.value.firstOrNull { it.id == customId }
+        val entry = existing?.copy(defaultUrl = url) ?: CoastalChartRegion(
+            id = customId,
+            titleAr = "الخريطة المخصصة من الرابط",
+            subtitleAr = "ملف خريطة مخصص للعمل بدون إنترنت ($ext)",
+            fileName = fileName,
+            estimatedSizeMb = 25.0f,
+            defaultUrl = url
+        )
+        _regions.update { list ->
+            listOf(entry) + list.filterNot { it.id == customId }
+        }
+        startOrResumeDownload(customId, url)
+        return true
+    }
+
     private fun loadInitialRegions(): List<CoastalChartRegion> {
         val presets = listOf(
             CoastalChartRegion(
@@ -73,7 +111,7 @@ class OfflineMapManager(context: Context) {
             ),
             CoastalChartRegion(
                 id = "red_sea_central",
-                titleAr = "البحر الأحمر (جدة - ينبع)",
+                titleAr = "البحر الأحمر (الحديدة - جدة - ينبع)",
                 subtitleAr = "خريطة الشعاب المرجانية والمراسي الساحلية",
                 fileName = "red_sea_central.pmtiles",
                 estimatedSizeMb = 34.0f,
@@ -89,7 +127,32 @@ class OfflineMapManager(context: Context) {
             )
         )
 
-        return presets.map { region ->
+        val savedUrl = prefs.getString(KEY_SAVED_CUSTOM_URL, "") ?: ""
+        val customMbtiles = File(chartsDir, "bahar_custom_chart.mbtiles")
+        val customPmtiles = File(chartsDir, "bahar_custom_chart.pmtiles")
+        val customEntry = when {
+            customMbtiles.exists() && customMbtiles.length() > 0L -> CoastalChartRegion(
+                id = CUSTOM_URL_REGION_ID,
+                titleAr = "الخريطة المخصصة من الرابط",
+                subtitleAr = "ملف خريطة مخصص للعمل بدون إنترنت (mbtiles)",
+                fileName = customMbtiles.name,
+                estimatedSizeMb = (customMbtiles.length() / (1024f * 1024f)).coerceAtLeast(0.1f),
+                defaultUrl = savedUrl
+            )
+            customPmtiles.exists() && customPmtiles.length() > 0L -> CoastalChartRegion(
+                id = CUSTOM_URL_REGION_ID,
+                titleAr = "الخريطة المخصصة من الرابط",
+                subtitleAr = "ملف خريطة مخصص للعمل بدون إنترنت (pmtiles)",
+                fileName = customPmtiles.name,
+                estimatedSizeMb = (customPmtiles.length() / (1024f * 1024f)).coerceAtLeast(0.1f),
+                defaultUrl = savedUrl
+            )
+            else -> null
+        }
+
+        val allPresets = if (customEntry != null) listOf(customEntry) + presets else presets
+
+        return allPresets.map { region ->
             val target = File(chartsDir, region.fileName)
             val part = File(chartsDir, "${region.fileName}.part")
             when {
@@ -117,7 +180,7 @@ class OfflineMapManager(context: Context) {
             updateRegion(regionId) {
                 it.copy(
                     status = ChartDownloadStatus.ERROR,
-                    errorMessage = "أدخل رابط ملف PMTiles / MBTiles أو استورد ملفاً من الهاتف"
+                    errorMessage = "أدخل رابط ملف MBTiles / PMTiles أو استورد ملفاً من الهاتف"
                 )
             }
             return
@@ -306,5 +369,7 @@ class OfflineMapManager(context: Context) {
     companion object {
         private const val PREFS_NAME = "bahar_offline_charts"
         private const val KEY_ACTIVE_CHART = "active_chart_file"
+        private const val KEY_SAVED_CUSTOM_URL = "saved_custom_map_url"
+        const val CUSTOM_URL_REGION_ID = "custom_link_chart"
     }
 }

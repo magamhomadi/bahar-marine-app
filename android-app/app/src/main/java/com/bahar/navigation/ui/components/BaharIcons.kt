@@ -8,6 +8,142 @@ import androidx.compose.ui.unit.dp
 
 object BaharIcons {
 
+    val MapNav: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharMapNav",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(20.5f, 3f)
+                lineTo(20.34f, 3.03f)
+                lineTo(15f, 5.1f)
+                lineTo(9f, 3f)
+                lineTo(3.36f, 4.9f)
+                curveTo(3.15f, 4.97f, 3f, 5.15f, 3f, 5.38f)
+                verticalLineTo(20.5f)
+                curveTo(3f, 20.78f, 3.22f, 21f, 3.5f, 21f)
+                lineTo(3.66f, 20.97f)
+                lineTo(9f, 18.9f)
+                lineTo(15f, 21f)
+                lineTo(20.64f, 19.1f)
+                curveTo(20.85f, 19.03f, 21f, 18.85f, 21f, 18.62f)
+                verticalLineTo(3.5f)
+                curveTo(21f, 3.22f, 20.78f, 3f, 20.5f, 3f)
+                close()
+                moveTo(15f, 19f)
+                lineTo(9f, 16.89f)
+                verticalLineTo(5f)
+                lineTo(15f, 7.11f)
+                verticalLineTo(19f)
+                close()
+            }
+        }.build()
+    }
+
+    val BookmarksPoints: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharBookmarksPoints",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(17f, 3f)
+                horizontalLineTo(7f)
+                curveTo(5.9f, 3f, 5f, 3.9f, 5f, 5f)
+                verticalLineTo(21f)
+                lineTo(12f, 18f)
+                lineTo(19f, 21f)
+                verticalLineTo(5f)
+                curveTo(19f, 3.9f, 18.1f, 3f, 17f, 3f)
+                close()
+            }
+        }.build()
+    }
+
+    val CoastOffline: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharCoastOffline",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(19.35f, 10.04f)
+                curveTo(18.67f, 6.59f, 15.64f, 4f, 12f, 4f)
+                curveTo(9.11f, 4f, 6.6f, 5.64f, 5.35f, 8.04f)
+                curveTo(2.34f, 8.36f, 0f, 10.91f, 0f, 14f)
+                curveTo(0f, 17.31f, 2.69f, 20f, 6f, 20f)
+                horizontalLineTo(19f)
+                curveTo(21.76f, 20f, 24f, 17.76f, 24f, 15f)
+                curveTo(24f, 12.36f, 21.95f, 10.22f, 19.35f, 10.04f)
+                close()
+                moveTo(17f, 13f)
+                lineTo(12f, 18f)
+                lineTo(7f, 13f)
+                horizontalLineTo(10f)
+                verticalLineTo(9f)
+                horizontalLineTo(14f)
+                verticalLineTo(13f)
+                horizontalLineTo(17f)
+                close()
+            }
+        }.build()
+    }
+
+    val AnchorPort: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharAnchorPort",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(17f, 15f)
+                lineTo(15.55f, 16.45f)
+                lineTo(16.95f, 17.85f)
+                curveTo(15.64f, 18.88f, 13.92f, 19.5f, 12f, 19.5f)
+                curveTo(8.35f, 19.5f, 5.36f, 17.2f, 4.35f, 14f)
+                horizontalLineTo(2.26f)
+                curveTo(3.34f, 18.3f, 7.29f, 21.5f, 12f, 21.5f)
+                curveTo(14.5f, 21.5f, 16.77f, 20.58f, 18.52f, 19.07f)
+                lineTo(20f, 20.55f)
+                verticalLineTo(15f)
+                horizontalLineTo(17f)
+                close()
+                moveTo(12f, 2f)
+                curveTo(10.34f, 2f, 9f, 3.34f, 9f, 5f)
+                curveTo(9f, 6.3f, 9.84f, 7.4f, 11f, 7.82f)
+                verticalLineTo(10f)
+                horizontalLineTo(8f)
+                verticalLineTo(12f)
+                horizontalLineTo(11f)
+                verticalLineTo(17.5f)
+                horizontalLineTo(13f)
+                verticalLineTo(12f)
+                horizontalLineTo(16f)
+                verticalLineTo(10f)
+                horizontalLineTo(13f)
+                verticalLineTo(7.82f)
+                curveTo(14.16f, 7.4f, 15f, 6.3f, 15f, 5f)
+                curveTo(15f, 3.34f, 13.66f, 2f, 12f, 2f)
+                close()
+                moveTo(12f, 6f)
+                curveTo(11.45f, 6f, 11f, 5.55f, 11f, 5f)
+                curveTo(11f, 4.45f, 11.45f, 4f, 12f, 4f)
+                curveTo(12.55f, 4f, 13f, 4.45f, 13f, 5f)
+                curveTo(13f, 5.55f, 12.55f, 6f, 12f, 6f)
+                close()
+            }
+        }.build()
+    }
+
     val AddLocation: ImageVector by lazy {
         ImageVector.Builder(
             name = "BaharAddLocation",

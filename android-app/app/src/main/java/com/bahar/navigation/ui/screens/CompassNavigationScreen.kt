@@ -1,17 +1,21 @@
 package com.bahar.navigation.ui.screens
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -119,9 +123,11 @@ fun CompassNavigationScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp),
+            .verticalScroll(rememberScrollState())
+            .padding(16.dp)
+            .animateContentSize(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.SpaceBetween
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
         Column(
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -129,18 +135,19 @@ fun CompassNavigationScreen(
             modifier = Modifier.fillMaxWidth()
         ) {
             Text(
-                text = targetWaypoint?.let { "التوجيه إلى: ${it.name}" } ?: "وضع البوصلة الموفّر للبطارية",
+                text = targetWaypoint?.let { "التوجيه إلى: ${it.name}" } ?: "البوصلة الملاحية البحرية",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
                 textAlign = TextAlign.Center
             )
             Text(
                 text = buildString {
-                    append(targetWaypoint?.category?.labelAr ?: "بوصلة بحرية حية")
+                    append(targetWaypoint?.category?.labelAr ?: "وضع البوصلة الموفّر للبطارية")
                     append(" · ")
                     append(if (isUsingGpsCourse) "مدمج مع مسار GPS" else "حساس البوصلة المغناطيسية")
                 },
                 style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
             )
 
@@ -157,15 +164,14 @@ fun CompassNavigationScreen(
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(10.dp))
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .background(MaterialTheme.colorScheme.error, RoundedCornerShape(12.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
                 )
             }
         }
 
-        // High-contrast Compass Dial with cardinal letters and smooth target pointer
         Box(
-            modifier = Modifier.size(260.dp),
+            modifier = Modifier.size(250.dp),
             contentAlignment = Alignment.Center
         ) {
             Text("ش", fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.TopCenter))
@@ -173,7 +179,7 @@ fun CompassNavigationScreen(
             Text("ق", fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterStart))
             Text("غ", fontWeight = FontWeight.Bold, modifier = Modifier.align(Alignment.CenterEnd))
 
-            Canvas(modifier = Modifier.size(216.dp)) {
+            Canvas(modifier = Modifier.size(206.dp)) {
                 val center = Offset(size.width / 2f, size.height / 2f)
                 val radius = size.minDimension / 2f
 
@@ -187,7 +193,6 @@ fun CompassNavigationScreen(
                     style = Stroke(width = 5f)
                 )
 
-                // Rotate dial ring by -boatHeadingDeg so North stays accurate
                 rotate(degrees = -boatHeadingDeg, pivot = center) {
                     drawLine(
                         color = Color(0xFFEF4444),
@@ -197,13 +202,12 @@ fun CompassNavigationScreen(
                     )
                 }
 
-                // Target directional needle
                 rotate(degrees = relativeArrowAngle, pivot = center) {
                     val arrow = Path().apply {
-                        moveTo(center.x, center.y - 84f)
-                        lineTo(center.x + 38f, center.y + 56f)
-                        lineTo(center.x, center.y + 24f)
-                        lineTo(center.x - 38f, center.y + 56f)
+                        moveTo(center.x, center.y - 80f)
+                        lineTo(center.x + 36f, center.y + 52f)
+                        lineTo(center.x, center.y + 22f)
+                        lineTo(center.x - 36f, center.y + 52f)
                         close()
                     }
                     drawPath(path = arrow, color = accentColor)
@@ -211,8 +215,10 @@ fun CompassNavigationScreen(
             }
         }
 
-        // Large Readout Card: Remaining Distance, ETA, Heading
-        Card(modifier = Modifier.fillMaxWidth()) {
+        Card(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp)
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -223,24 +229,27 @@ fun CompassNavigationScreen(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text("المسافة المتبقية", style = MaterialTheme.typography.labelMedium)
                         Text(
                             text = distanceDisplay,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.headlineSmall,
+                            style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.primary
                         )
                     }
 
-                    Column(horizontalAlignment = Alignment.End) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.End
+                    ) {
                         Text("الوقت التقديري (ETA)", style = MaterialTheme.typography.labelMedium)
                         Text(
                             text = etaDisplay,
                             fontFamily = FontFamily.Monospace,
                             fontWeight = FontWeight.Bold,
-                            style = MaterialTheme.typography.headlineSmall
+                            style = MaterialTheme.typography.titleLarge
                         )
                     }
                 }
@@ -255,7 +264,7 @@ fun CompassNavigationScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
-                        text = "الهدف: ${bearingToTarget.roundToInt()}° · السرعة: ${"%.1f".format(currentFix?.speedKnots ?: 0.0)} عقدة",
+                        text = "الهدف: ${bearingToTarget.roundToInt()}° · ${"%.1f".format(currentFix?.speedKnots ?: 0.0)} عقدة",
                         fontFamily = FontFamily.Monospace,
                         style = MaterialTheme.typography.bodyMedium
                     )
@@ -275,13 +284,16 @@ fun CompassNavigationScreen(
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.secondary
                 ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(54.dp)
+                    .defaultMinSize(minHeight = 48.dp)
             ) {
                 Text(
                     text = if (homePortWaypoint != null) "العودة للميناء" else "تحديد الميناء الآن",
-                    fontWeight = FontWeight.Bold
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    textAlign = TextAlign.Center
                 )
             }
 
@@ -290,11 +302,17 @@ fun CompassNavigationScreen(
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onSwitchToMap()
                 },
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                 modifier = Modifier
                     .weight(1f)
-                    .height(54.dp)
+                    .defaultMinSize(minHeight = 48.dp)
             ) {
-                Text("عرض الخريطة", fontWeight = FontWeight.Bold)
+                Text(
+                    text = "عرض الخريطة",
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    textAlign = TextAlign.Center
+                )
             }
         }
     }

@@ -105,12 +105,13 @@ class HazardProximityMonitor(context: Context) {
                 appContext.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
             }
             if (vibrator?.hasVibrator() == true) {
-                vibrator.vibrate(
-                    VibrationEffect.createWaveform(
-                        longArrayOf(0, 320, 140, 380, 140, 420),
-                        -1
-                    )
-                )
+                val pattern = longArrayOf(0, 320, 140, 380, 140, 420)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator.vibrate(VibrationEffect.createWaveform(pattern, -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator.vibrate(pattern, -1)
+                }
             }
         }
     }

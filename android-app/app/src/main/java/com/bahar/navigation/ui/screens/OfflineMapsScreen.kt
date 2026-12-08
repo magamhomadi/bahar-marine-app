@@ -2,15 +2,18 @@ package com.bahar.navigation.ui.screens
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -31,6 +34,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.bahar.navigation.maps.ChartDownloadStatus
 import com.bahar.navigation.maps.OfflineMapManager
@@ -56,15 +60,19 @@ fun OfflineMapsScreen(
     }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(14.dp),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(),
+                shape = RoundedCornerShape(18.dp)
+            ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
@@ -73,8 +81,9 @@ fun OfflineMapsScreen(
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "حمّل خريطة منطقتك الساحلية (PMTiles أو MBTiles) قبل الإبحار، أو استورد ملفاً جاهزاً من ذاكرة الهاتف للعمل بدون إنترنت.",
-                        style = MaterialTheme.typography.bodySmall
+                        text = "حمّل خريطة منطقتك الساحلية (MBTiles أو PMTiles) قبل الإبحار، أو استورد ملفاً جاهزاً من ذاكرة الهاتف للعمل بدون إنترنت.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     OutlinedButton(
@@ -82,17 +91,23 @@ fun OfflineMapsScreen(
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                             importLauncher.launch(arrayOf("*/*"))
                         },
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Text("استيراد ملف خريطة من الهاتف (.pmtiles / .mbtiles)", fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "استيراد ملف خريطة من الهاتف (.mbtiles / .pmtiles)",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            textAlign = TextAlign.Center
+                        )
                     }
 
                     OutlinedTextField(
                         value = customChartUrl,
                         onValueChange = { customChartUrl = it },
-                        label = { Text("رابط مباشر مخصص لخريطة PMTiles / MBTiles (اختياري)") },
+                        label = { Text("رابط مباشر لخريطة MBTiles / PMTiles (اختياري)") },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -106,9 +121,14 @@ fun OfflineMapsScreen(
             val pct = (region.progressFraction * 100f).toInt()
             val isActive = activeChart == region.fileName
 
-            Card(modifier = Modifier.fillMaxWidth()) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .animateContentSize(),
+                shape = RoundedCornerShape(16.dp)
+            ) {
                 Column(
-                    modifier = Modifier.padding(14.dp),
+                    modifier = Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Row(
@@ -120,7 +140,9 @@ fun OfflineMapsScreen(
                             text = region.titleAr,
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.titleMedium,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
                         )
                         Text(
                             text = when {
@@ -138,7 +160,8 @@ fun OfflineMapsScreen(
 
                     Text(
                         text = region.subtitleAr,
-                        style = MaterialTheme.typography.bodySmall
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
 
                     if (region.status == ChartDownloadStatus.DOWNLOADING ||
@@ -176,9 +199,12 @@ fun OfflineMapsScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                         offlineMapManager.pauseDownload(region.id)
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 46.dp)
                                 ) {
-                                    Text("إيقاف مؤقت")
+                                    Text("إيقاف مؤقت", maxLines = 2)
                                 }
                             }
                             ChartDownloadStatus.DOWNLOADED -> {
@@ -188,9 +214,16 @@ fun OfflineMapsScreen(
                                         offlineMapManager.setActiveChart(region.fileName)
                                         onOpenMapTab()
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 46.dp)
                                 ) {
-                                    Text(if (isActive) "عرض على الخريطة" else "تفعيل الخريطة")
+                                    Text(
+                                        text = if (isActive) "عرض على الخريطة" else "تفعيل الخريطة",
+                                        maxLines = 2,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                                 OutlinedButton(
                                     onClick = {
@@ -199,9 +232,11 @@ fun OfflineMapsScreen(
                                     },
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         contentColor = MaterialTheme.colorScheme.error
-                                    )
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 46.dp)
                                 ) {
-                                    Text("حذف")
+                                    Text("حذف", maxLines = 1)
                                 }
                             }
                             ChartDownloadStatus.PAUSED -> {
@@ -210,17 +245,22 @@ fun OfflineMapsScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         offlineMapManager.startOrResumeDownload(region.id, customChartUrl.ifBlank { null })
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 46.dp)
                                 ) {
-                                    Text("استئناف التحميل")
+                                    Text("استئناف التحميل", maxLines = 2, textAlign = TextAlign.Center)
                                 }
                                 OutlinedButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         offlineMapManager.deleteChart(region.id)
-                                    }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier.defaultMinSize(minHeight = 46.dp)
                                 ) {
-                                    Text("حذف")
+                                    Text("حذف", maxLines = 1)
                                 }
                             }
                             else -> {
@@ -229,9 +269,16 @@ fun OfflineMapsScreen(
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         offlineMapManager.startOrResumeDownload(region.id, customChartUrl.ifBlank { null })
                                     },
-                                    modifier = Modifier.weight(1f)
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 46.dp)
                                 ) {
-                                    Text("تنزيل (${"%.1f".format(region.estimatedSizeMb)} ميجا)")
+                                    Text(
+                                        text = "تنزيل (${"%.1f".format(region.estimatedSizeMb)} ميجا)",
+                                        maxLines = 2,
+                                        textAlign = TextAlign.Center
+                                    )
                                 }
                             }
                         }

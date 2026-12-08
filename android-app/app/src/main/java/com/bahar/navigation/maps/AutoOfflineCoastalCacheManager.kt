@@ -3,50 +3,21 @@ package com.bahar.navigation.maps
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.util.Log
 import com.bahar.navigation.location.OfflineGpsEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import okhttp3.Interceptor
-import okhttp3.OkHttpClient
 import org.json.JSONObject
-import org.maplibre.android.MapLibre
 import org.maplibre.android.geometry.LatLng
 import org.maplibre.android.geometry.LatLngBounds
-import org.maplibre.android.module.http.HttpRequestUtil
 import org.maplibre.android.offline.OfflineManager
 import org.maplibre.android.offline.OfflineRegion
 import org.maplibre.android.offline.OfflineRegionError
 import org.maplibre.android.offline.OfflineRegionStatus
 import org.maplibre.android.offline.OfflineTilePyramidRegionDefinition
-import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.cos
 import kotlin.math.roundToInt
-
-object MapLibreNetworkConfig {
-    const val USER_AGENT = "BaharMarineApp/1.5 (Android; com.bahar.navigation)"
-    private val configured = AtomicBoolean(false)
-
-    fun ensureConfigured(context: Context) {
-        // MapLibre.getInstance MUST run before HttpRequestUtil.setOkHttpClient to load native libs & global context
-        runCatching { MapLibre.getInstance(context.applicationContext) }
-        if (!configured.compareAndSet(false, true)) return
-        val client = OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(25, TimeUnit.SECONDS)
-            .addInterceptor(
-                Interceptor { chain ->
-                    val req = chain.request().newBuilder()
-                        .header("User-Agent", USER_AGENT)
-                        .build()
-                    chain.proceed(req)
-                }
-            )
-            .build()
-        runCatching { HttpRequestUtil.setOkHttpClient(client) }
-    }
-}
 
 enum class AutoCacheStage {
     IDLE,
@@ -59,7 +30,8 @@ data class AutoCacheUiState(
     val stage: AutoCacheStage = AutoCacheStage.IDLE,
     val progressPercent: Int = 0,
     val sizeMb: Float = 0f,
-    val statusLabelAr: String = ""
+    val statusLabelAr: String = "",
+    val errorReasonAr: String? = null
 )
 
 class AutoOfflineCoastalCacheManager(context: Context) {
@@ -76,6 +48,15 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     @Volatile
     private var verifiedExistingCache = false
 
+    @Volatile
+    private var lastRequestedLat: Double? = null
+
+    @Volatile
+    private var lastRequestedLon: Double? = null
+
+    @Volatile
+    private var lastRequestedNight: Boolean = false
+
     init {
         MapLibreNetworkConfig.ensureConfigured(appContext)
         verifyExistingOfflineCache()
@@ -87,6 +68,14 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         val network = cm.activeNetwork ?: return false
         val caps = cm.getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    fun shouldShowFirstRunMapPrompt(): Boolean {
+        return !prefs.getBoolean(KEY_FIRST_RUN_SEEN, false) && !verifiedExistingCache
+    }
+
+    fun markFirstRunPromptSeen() {
+        prefs.edit().putBoolean(KEY_FIRST_RUN_SEEN, true).apply()
     }
 
     fun styleUrlForTheme(isNightAmoled: Boolean): String {
@@ -105,7 +94,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                     var matchingAuto: OfflineRegion? = null
                     for (r in regions) {
                         val meta = runCatching { String(r.metadata, Charsets.UTF_8) }.getOrDefault("")
-                        if (meta.contains("bahar_auto_40km")) {
+                        if (meta.contains("bahar_auto_35km") || meta.contains("bahar_auto_40km")) {
                             matchingAuto = r
                         }
                     }
@@ -130,7 +119,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                                     stage = AutoCacheStage.READY,
                                     progressPercent = 100,
                                     sizeMb = mb,
-                                    statusLabelAr = "الخريطة محفوظة للعمل بدون إنترنت ✓"
+                                    statusLabelAr = "الخريطة محفوظة ✓"
                                 )
                             } else {
                                 verifiedExistingCache = false
@@ -154,30 +143,49 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     }
 
     /**
-     * Downloads and caches an actual 40 km coastal bounding box (capped at 2,500 tiles)
-     * using MapLibre OfflineManager when internet is present.
-     * Never reports "saved offline" until real OfflineRegionStatus.isComplete reaches 100%.
+     * Downloads and caches a safe 35 km coastal bounding box (minZoom=8.0, maxZoom=14.0)
+     * ONLY after the map style finished loading and a genuine non-zero GPS fix exists.
+     * Never reports "الخريطة محفوظة ✓" until OfflineRegionStatus reaches 100% completion.
      */
     fun ensureCoastalRegionCached(
         centerLat: Double,
         centerLon: Double,
-        isNightAmoled: Boolean
+        isNightAmoled: Boolean,
+        forceRetry: Boolean = false
     ) {
+        if (centerLat == 0.0 && centerLon == 0.0) return
         if (cachingInProgress) return
+
+        lastRequestedLat = centerLat
+        lastRequestedLon = centerLon
+        lastRequestedNight = isNightAmoled
+
         val styleUrl = styleUrlForTheme(isNightAmoled)
 
-        val lastLat = prefs.getFloat(KEY_LAST_LAT, Float.NaN).toDouble()
-        val lastLon = prefs.getFloat(KEY_LAST_LON, Float.NaN).toDouble()
-        val lastStyle = prefs.getString(KEY_LAST_STYLE, "") ?: ""
+        if (!forceRetry) {
+            val lastLat = prefs.getFloat(KEY_LAST_LAT, Float.NaN).toDouble()
+            val lastLon = prefs.getFloat(KEY_LAST_LON, Float.NaN).toDouble()
+            val lastStyle = prefs.getString(KEY_LAST_STYLE, "") ?: ""
 
-        if (verifiedExistingCache && lastStyle == styleUrl && !lastLat.isNaN() && !lastLon.isNaN()) {
-            val movedMeters = OfflineGpsEngine.distanceMeters(lastLat, lastLon, centerLat, centerLon)
-            if (movedMeters < RECACHE_THRESHOLD_METERS) {
-                return
+            if (verifiedExistingCache && lastStyle == styleUrl && !lastLat.isNaN() && !lastLon.isNaN()) {
+                val movedMeters = OfflineGpsEngine.distanceMeters(lastLat, lastLon, centerLat, centerLon)
+                if (movedMeters < RECACHE_THRESHOLD_METERS) {
+                    return
+                }
             }
         }
 
-        if (!isOnline()) return
+        if (!isOnline()) {
+            if (!verifiedExistingCache) {
+                _state.value = AutoCacheUiState(
+                    stage = AutoCacheStage.ERROR,
+                    progressPercent = 0,
+                    statusLabelAr = "تعذر الحفظ التلقائي بدون إنترنت",
+                    errorReasonAr = "لا يوجد اتصال بالشبكة"
+                )
+            }
+            return
+        }
 
         cachingInProgress = true
         MapLibreNetworkConfig.ensureConfigured(appContext)
@@ -187,7 +195,6 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         offlineManager.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
             override fun onList(offlineRegions: Array<OfflineRegion>?) {
                 val regions = offlineRegions ?: emptyArray()
-                // Remove old/incomplete auto regions so storage stays tidy and never duplicates stale entries
                 for (r in regions) {
                     val metaStr = runCatching { String(r.metadata, Charsets.UTF_8) }.getOrDefault("")
                     if (metaStr.contains("bahar_auto_")) {
@@ -204,6 +211,12 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                 startRegionDownload(offlineManager, centerLat, centerLon, styleUrl)
             }
         })
+    }
+
+    fun retryLastDownload() {
+        val lat = lastRequestedLat ?: return
+        val lon = lastRequestedLon ?: return
+        ensureCoastalRegionCached(lat, lon, lastRequestedNight, forceRetry = true)
     }
 
     private fun startRegionDownload(
@@ -237,7 +250,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         )
 
         val metaJson = JSONObject().apply {
-            put("kind", "bahar_auto_40km")
+            put("kind", "bahar_auto_35km")
             put("lat", centerLat)
             put("lon", centerLon)
             put("ts", System.currentTimeMillis())
@@ -247,7 +260,8 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         _state.value = AutoCacheUiState(
             stage = AutoCacheStage.CACHING,
             progressPercent = 0,
-            statusLabelAr = "جارٍ تحضير خريطة ساحلك للتحميل..."
+            statusLabelAr = "جارٍ حفظ خريطة الساحل...",
+            errorReasonAr = null
         )
 
         offlineManager.createOfflineRegion(
@@ -284,7 +298,8 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                                     stage = AutoCacheStage.READY,
                                     progressPercent = 100,
                                     sizeMb = sizeMb,
-                                    statusLabelAr = "الخريطة محفوظة للعمل بدون إنترنت ✓"
+                                    statusLabelAr = "الخريطة محفوظة ✓",
+                                    errorReasonAr = null
                                 )
                             } else {
                                 val displayPct = pct.coerceIn(0, 99)
@@ -293,30 +308,35 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                                     progressPercent = displayPct,
                                     sizeMb = sizeMb,
                                     statusLabelAr = if (total > 0L) {
-                                        "جارٍ تحميل خريطة ساحلك $displayPct%..."
+                                        "حفظ خريطة الساحل $displayPct%"
                                     } else {
-                                        "جارٍ تحميل خريطة ساحلك..."
-                                    }
+                                        "جارٍ حفظ خريطة الساحل..."
+                                    },
+                                    errorReasonAr = null
                                 )
                             }
                         }
 
                         override fun onError(error: OfflineRegionError) {
+                            Log.e(TAG, "OfflineRegion error: ${error.reason} - ${error.message}")
                             cachingInProgress = false
                             _state.value = AutoCacheUiState(
                                 stage = AutoCacheStage.ERROR,
                                 progressPercent = 0,
-                                statusLabelAr = "تعذر تحميل خريطة الساحل (${error.reason})"
+                                statusLabelAr = "فشل حفظ الخريطة (${error.reason})",
+                                errorReasonAr = error.message
                             )
                         }
 
                         override fun mapboxTileCountLimitExceeded(limit: Long) {
+                            Log.w(TAG, "OfflineRegion tile limit exceeded: $limit")
                             cachingInProgress = false
                             offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE)
                             _state.value = AutoCacheUiState(
                                 stage = AutoCacheStage.ERROR,
                                 progressPercent = 0,
-                                statusLabelAr = "تجاوزت المنطقة الحد الأقصى ($limit قطعة)"
+                                statusLabelAr = "تجاوزت المنطقة الحد ($limit قطعة)",
+                                errorReasonAr = "تم الوصول إلى الحد الأقصى لحفظ المقاطع"
                             )
                         }
                     })
@@ -324,11 +344,13 @@ class AutoOfflineCoastalCacheManager(context: Context) {
                 }
 
                 override fun onError(error: String) {
+                    Log.e(TAG, "createOfflineRegion error: $error")
                     cachingInProgress = false
                     _state.value = AutoCacheUiState(
                         stage = AutoCacheStage.ERROR,
                         progressPercent = 0,
-                        statusLabelAr = "تعذر بدء تحميل الخريطة: $error"
+                        statusLabelAr = "تعذر بدء حفظ الخريطة",
+                        errorReasonAr = error
                     )
                 }
             }
@@ -336,16 +358,19 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     }
 
     companion object {
-        private const val PREFS_NAME = "bahar_auto_coastal_cache_v2"
+        private const val TAG = "BaharOfflineCache"
+        private const val PREFS_NAME = "bahar_auto_coastal_cache_v3"
         private const val KEY_LAST_LAT = "last_lat"
         private const val KEY_LAST_LON = "last_lon"
         private const val KEY_LAST_STYLE = "last_style"
+        private const val KEY_FIRST_RUN_SEEN = "first_run_prompt_seen"
 
-        private const val AUTO_RADIUS_METERS = 40_000.0
+        // Safe 35 km radius (within 30-40 km) and zoom 8.0 .. 14.0
+        private const val AUTO_RADIUS_METERS = 35_000.0
         private const val RECACHE_THRESHOLD_METERS = 20_000.0
-        private const val MIN_AUTO_ZOOM = 6.0
-        private const val MAX_AUTO_ZOOM = 12.0
-        private const val MAX_TILES_PER_DOWNLOAD = 2_500L
+        private const val MIN_AUTO_ZOOM = 8.0
+        private const val MAX_AUTO_ZOOM = 14.0
+        private const val MAX_TILES_PER_DOWNLOAD = 4_000L
         private const val MIN_VALID_CACHE_BYTES = 50_000L
 
         const val STYLE_URL_DAY = "https://tiles.openfreemap.org/styles/liberty"

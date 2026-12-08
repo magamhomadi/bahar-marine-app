@@ -32,14 +32,30 @@ data class MarineLocationFix(
 
 class OfflineGpsEngine(private val context: Context) {
 
+    private val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val locationManager =
         context.getSystemService(Context.LOCATION_SERVICE) as LocationManager
     private val fusedClient = LocationServices.getFusedLocationProviderClient(context)
+
+    fun getLastSavedAnchorOrDefault(): Pair<Double, Double> {
+        val lat = prefs.getFloat(KEY_ANCHOR_LAT, Float.NaN).toDouble()
+        val lon = prefs.getFloat(KEY_ANCHOR_LON, Float.NaN).toDouble()
+        if (!lat.isNaN() && !lon.isNaN() && (lat != 0.0 || lon != 0.0)) {
+            return lat to lon
+        }
+        return DEFAULT_HODEIDAH_LAT to DEFAULT_HODEIDAH_LON
+    }
 
     @SuppressLint("MissingPermission")
     fun observeMarineLocation(intervalMs: Long = 2000L, minDistanceM: Float = 3f): Flow<MarineLocationFix> =
         callbackFlow {
             fun emitLocation(loc: Location, source: String) {
+                if (loc.latitude == 0.0 && loc.longitude == 0.0) return
+                prefs.edit()
+                    .putFloat(KEY_ANCHOR_LAT, loc.latitude.toFloat())
+                    .putFloat(KEY_ANCHOR_LON, loc.longitude.toFloat())
+                    .apply()
+
                 val speedKnots = (loc.speed * 1.943844).coerceAtLeast(0.0)
                 trySend(
                     MarineLocationFix(
@@ -95,6 +111,11 @@ class OfflineGpsEngine(private val context: Context) {
         }
 
     companion object {
+        private const val PREFS_NAME = "bahar_gps_anchor_prefs"
+        private const val KEY_ANCHOR_LAT = "last_anchor_lat"
+        private const val KEY_ANCHOR_LON = "last_anchor_lon"
+        const val DEFAULT_HODEIDAH_LAT = 14.7979
+        const val DEFAULT_HODEIDAH_LON = 42.9540
         private const val EARTH_RADIUS_METERS = 6371000.0
 
         fun distanceMeters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {

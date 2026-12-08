@@ -11,7 +11,7 @@ android {
 
     defaultConfig {
         applicationId = "com.bahar.navigation"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 35
         versionCode = maxOf((project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 16, 16)
         versionName = (project.findProperty("VERSION_NAME") as String?)?.takeIf { it != "1.3.0" && it != "1.4.0" } ?: "1.5.0"
@@ -84,6 +84,7 @@ android {
 dependencies {
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.lifecycle.runtime.ktx)
+    implementation(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.activity.compose)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)

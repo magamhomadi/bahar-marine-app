@@ -5,9 +5,10 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
@@ -104,11 +105,12 @@ fun NearbyShareDialog(
                     if (!hasPerms) {
                         Button(
                             onClick = { permLauncher.launch(nearbyManager.requiredPermissions()) },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(50.dp)
+                                .defaultMinSize(minHeight = 48.dp)
                         ) {
-                            Text("منح صلاحيات البلوتوث والواي فاي المباشر", fontWeight = FontWeight.Bold)
+                            Text("منح صلاحيات البلوتوث والواي فاي المباشر", fontWeight = FontWeight.Bold, maxLines = 2)
                         }
                     } else {
                         Row(
@@ -120,9 +122,10 @@ fun NearbyShareDialog(
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     nearbyManager.startBoatMesh(boatName)
                                 },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                 modifier = Modifier
                                     .weight(1.3f)
-                                    .height(48.dp)
+                                    .defaultMinSize(minHeight = 48.dp)
                             ) {
                                 Text(
                                     text = if (state.isAdvertising || state.isDiscovering) {
@@ -130,18 +133,20 @@ fun NearbyShareDialog(
                                     } else {
                                         "تشغيل البحث والربط"
                                     },
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 2
                                 )
                             }
 
                             if (state.isAdvertising || state.isDiscovering || state.connectedCount > 0) {
                                 OutlinedButton(
                                     onClick = { nearbyManager.stopAll() },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
                                     modifier = Modifier
                                         .weight(0.7f)
-                                        .height(48.dp)
+                                        .defaultMinSize(minHeight = 48.dp)
                                 ) {
-                                    Text("إيقاف")
+                                    Text("إيقاف", maxLines = 1)
                                 }
                             }
                         }
@@ -303,11 +308,12 @@ fun NearbyShareDialog(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error
                         ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(50.dp)
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Text("إرسال نداء استغاثة عاجل (SOS) بالإحداثيات", fontWeight = FontWeight.Bold)
+                        Text("إرسال نداء استغاثة عاجل (SOS) بالإحداثيات", fontWeight = FontWeight.Bold, maxLines = 2)
                     }
                 }
 

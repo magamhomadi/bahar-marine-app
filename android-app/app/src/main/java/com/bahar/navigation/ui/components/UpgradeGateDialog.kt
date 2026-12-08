@@ -7,10 +7,13 @@ import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -52,7 +55,10 @@ fun UpgradeGateDialog(
             )
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 Text(
                     text = "ميزة \"$lockedFeatureName\" متاحة في النسخة المفعّلة (Pro). انسخ معرّف جهازك وأرسله عبر واتساب لاستلام كود التفعيل الأوفلاين:",
                     style = MaterialTheme.typography.bodyMedium
@@ -78,9 +84,12 @@ fun UpgradeGateDialog(
                             feedbackMessage = "تم نسخ معرّف الجهاز"
                             isError = false
                         },
-                        modifier = Modifier.weight(1f).height(52.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Text("نسخ المعرّف")
+                        Text("نسخ المعرّف", maxLines = 2)
                     }
 
                     Button(
@@ -94,9 +103,12 @@ fun UpgradeGateDialog(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.secondary
                         ),
-                        modifier = Modifier.weight(1f).height(52.dp)
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .defaultMinSize(minHeight = 48.dp)
                     ) {
-                        Text("طلب عبر واتساب")
+                        Text("طلب عبر واتساب", maxLines = 2)
                     }
                 }
 
@@ -131,9 +143,10 @@ fun UpgradeGateDialog(
                         feedbackMessage = err ?: "تعذر التحقق من الكود"
                     }
                 },
-                modifier = Modifier.height(50.dp)
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                modifier = Modifier.defaultMinSize(minHeight = 46.dp)
             ) {
-                Text("تفعيل أوفلاين")
+                Text("تفعيل أوفلاين", maxLines = 2)
             }
         },
         dismissButton = {

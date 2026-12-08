@@ -1,14 +1,19 @@
 package com.bahar.navigation.ui.components
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -17,6 +22,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -28,7 +34,6 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.bahar.navigation.data.OfflineMarineWeatherCache
 import com.bahar.navigation.location.MarineLocationFix
@@ -54,66 +59,74 @@ fun MarineInfoBar(
             val kmh = fix.speedKnots * 1.852
             "${"%.1f".format(kmh)} كم/س"
         } else {
-            "${"%.1f".format(fix.speedKnots)} ع"
+            "${"%.1f".format(fix.speedKnots)} عقدة"
         }
-    } ?: if (showKmh) "0.0 كم/س" else "0.0 ع"
+    } ?: if (showKmh) "0.0 كم/س" else "0.0 عقدة"
 
-    val gpsDisplay = currentFix?.let { "±${it.accuracyMeters.roundToInt()}م" } ?: "بحث"
-    val windWaveDisplay = "${"%.0f".format(weatherCache.summaryWindKnots)}ع·${"%.1f".format(weatherCache.summaryWaveMeters)}م"
+    val gpsDisplay = currentFix?.let { "±${it.accuracyMeters.roundToInt()} م" } ?: "جاري البحث"
+    val windWaveDisplay = "${"%.0f".format(weatherCache.summaryWindKnots)}ع · ${"%.1f".format(weatherCache.summaryWaveMeters)}م"
 
     Surface(
-        modifier = modifier.fillMaxWidth(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        shape = RoundedCornerShape(10.dp),
-        tonalElevation = 2.dp
+        modifier = modifier
+            .fillMaxWidth()
+            .animateContentSize(),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+        shape = RoundedCornerShape(16.dp),
+        tonalElevation = 3.dp,
+        shadowElevation = 4.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 14.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = speedDisplay,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.clickable {
+            MetricChip(
+                label = "السرعة",
+                value = speedDisplay,
+                valueColor = MaterialTheme.colorScheme.primary,
+                onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     showKmh = !showKmh
                 }
             )
 
-            Text(
-                text = "GPS $gpsDisplay",
-                fontFamily = FontFamily.Monospace,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1
+            VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
+
+            MetricChip(
+                label = "دقة GPS",
+                value = gpsDisplay,
+                valueColor = if (currentFix != null && currentFix.accuracyMeters <= 15f) {
+                    MaterialTheme.colorScheme.tertiary
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
             )
 
-            Text(
-                text = windWaveDisplay,
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.SemiBold,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.secondary,
-                maxLines = 1,
-                modifier = Modifier.clickable {
+            VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
+
+            MetricChip(
+                label = "الرياح والموج",
+                value = windWaveDisplay,
+                valueColor = MaterialTheme.colorScheme.secondary,
+                onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onOpenForecastDialog()
                 }
             )
 
-            Text(
-                text = "$batteryPercent%",
-                fontFamily = FontFamily.Monospace,
-                fontWeight = FontWeight.Bold,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1
+            VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
+
+            MetricChip(
+                label = "البطارية",
+                value = "$batteryPercent%",
+                valueColor = if (batteryPercent <= 15) {
+                    MaterialTheme.colorScheme.error
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
             )
         }
     }
@@ -123,7 +136,7 @@ fun MarineInfoBar(
             onDismissRequest = onDismissForecastDialog,
             title = {
                 Text(
-                    text = "توقعات البحر والمد والجزر (48 ساعة أوفلاين)",
+                    text = "توقعات البحر والمد والجزر (48 ساعة)",
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -184,12 +197,17 @@ fun MarineInfoBar(
             confirmButton = {
                 Button(
                     enabled = !isSyncingWeather,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                    modifier = Modifier.defaultMinSize(minHeight = 44.dp),
                     onClick = {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         onRefreshWeather()
                     }
                 ) {
-                    Text(if (isSyncingWeather) "جاري التحميل..." else "تحديث الطقس قبل الإبحار")
+                    Text(
+                        text = if (isSyncingWeather) "جاري التحميل..." else "تحديث الطقس قبل الإبحار",
+                        maxLines = 2
+                    )
                 }
             },
             dismissButton = {
@@ -197,6 +215,38 @@ fun MarineInfoBar(
                     Text("إغلاق")
                 }
             }
+        )
+    }
+}
+
+@Composable
+private fun MetricChip(
+    label: String,
+    value: String,
+    valueColor: androidx.compose.ui.graphics.Color,
+    onClick: (() -> Unit)? = null
+) {
+    Column(
+        horizontalAlignment = Alignment.Start,
+        modifier = if (onClick != null) {
+            Modifier.clickable(onClick = onClick)
+        } else {
+            Modifier
+        }
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1
+        )
+        Text(
+            text = value,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelLarge,
+            color = valueColor,
+            maxLines = 1
         )
     }
 }
