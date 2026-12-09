@@ -80,6 +80,11 @@ import com.bahar.navigation.data.local.WaypointEntity
 import com.bahar.navigation.location.ActiveFamilySafetyTrip
 import com.bahar.navigation.location.ActiveRouteState
 import com.bahar.navigation.location.ActiveTripConfig
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
+import com.bahar.navigation.location.CoordinateFormat
+import com.bahar.navigation.location.CoordinateUtils
 import com.bahar.navigation.location.FamilySafetyManager
 import com.bahar.navigation.location.HazardProximityAlert
 import com.bahar.navigation.location.MarineLocationFix
@@ -93,6 +98,8 @@ import com.bahar.navigation.maps.AutoCacheUiState
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
 import com.bahar.navigation.maps.LocalMapStyles
 import com.bahar.navigation.maps.MapLibreNetworkConfig
+import com.bahar.navigation.maps.MapRulerHelper
+import com.bahar.navigation.maps.MapRulerTopBanner
 import com.bahar.navigation.maps.MarineMapLayerMode
 import com.bahar.navigation.maps.buildMarineLayerStyleJson
 import com.bahar.navigation.nearby.SharedMarinePacket
@@ -214,7 +221,10 @@ fun MapLibreScreen(
     onMapSnapshotCaptured: (Bitmap, List<SnapshotPointLabel>, Int, Int, MapSnapshotExportRequest) -> Unit,
     onMapSnapshotFailed: (String) -> Unit,
     onNavigateToSos: (SharedMarinePacket) -> Unit,
-    onDismissSos: () -> Unit
+    onDismissSos: () -> Unit,
+    coordinateFormat: CoordinateFormat = CoordinateFormat.DECIMAL_DEGREES,
+    isRulerActive: Boolean = false,
+    onCloseRuler: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -229,8 +239,10 @@ fun MapLibreScreen(
     var selectedPoint by remember { mutableStateOf<SelectedMapPoint?>(null) }
     var showNearestSignalDialog by remember { mutableStateOf(false) }
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
+    var rulerPoints by remember { mutableStateOf<List<LatLng>>(emptyList()) }
     val latestSignalSpots by rememberUpdatedState(signalSpots)
     val latestActiveFilter by rememberUpdatedState(activeFilter)
+    val latestIsRulerActive by rememberUpdatedState(isRulerActive)
 
     var styleAttemptNonce by remember { mutableIntStateOf(0) }
     var styleLoaded by remember { mutableStateOf(false) }
@@ -583,6 +595,10 @@ fun MapLibreScreen(
         }
 
         map.setOnMarkerClickListener { marker ->
+            if (latestIsRulerActive) {
+                rulerPoints = rulerPoints + marker.position
+                return@setOnMarkerClickListener true
+            }
             val lat = marker.position.latitude
             val lon = marker.position.longitude
             val matchedWp = filteredWaypoints.firstOrNull {
@@ -610,6 +626,18 @@ fun MapLibreScreen(
         }
     }
 
+    LaunchedEffect(isRulerActive) {
+        if (!isRulerActive) {
+            rulerPoints = emptyList()
+        }
+    }
+
+    LaunchedEffect(mapInstance, rulerPoints, isRulerActive, styleLoaded) {
+        val style = mapInstance?.style ?: return@LaunchedEffect
+        MapRulerHelper.ensureLayers(style)
+        MapRulerHelper.updateOverlay(style, if (isRulerActive) rulerPoints else emptyList())
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
         AndroidView(
             factory = {
@@ -626,6 +654,10 @@ fun MapLibreScreen(
                         }
 
                         map.addOnMapClickListener { latLng ->
+                            if (latestIsRulerActive) {
+                                rulerPoints = rulerPoints + latLng
+                                return@addOnMapClickListener true
+                            }
                             val filterNow = latestActiveFilter
                             val spotsNow = latestSignalSpots
                             if (filterNow != MarineMapFilter.ALL && filterNow != MarineMapFilter.SIGNAL) {
@@ -706,6 +738,22 @@ fun MapLibreScreen(
                 onDismissForecastDialog = onDismissForecastDialog,
                 onRefreshWeather = onRefreshWeather
             )
+
+            if (isRulerActive) {
+                MapRulerTopBanner(
+                    points = rulerPoints,
+                    coordinateFormat = coordinateFormat,
+                    onUndoLastPoint = {
+                        if (rulerPoints.isNotEmpty()) {
+                            rulerPoints = rulerPoints.dropLast(1)
+                        }
+                    },
+                    onCloseRuler = {
+                        rulerPoints = emptyList()
+                        onCloseRuler()
+                    }
+                )
+            }
 
             // Active Route Guidance HUD Card
             if (navigationMetrics != null) {
@@ -1481,6 +1529,14 @@ fun MapLibreScreen(
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.SemiBold
                     )
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = CoordinateUtils.formatPair(targetLat, targetLon, coordinateFormat),
+                            style = MaterialTheme.typography.labelMedium,
+                            fontFamily = FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Text(
                         text = seasonOrDetails,
                         style = MaterialTheme.typography.bodyMedium,
@@ -1976,6 +2032,8 @@ private fun ensureMarineOverlayLayers(style: Style) {
             )
         )
     }
+
+    MapRulerHelper.ensureLayers(style)
 }
 
 private fun updateMarineGeoJsonSources(

@@ -36,11 +36,18 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import com.bahar.navigation.data.local.WaypointEntity
 import com.bahar.navigation.location.CompassReading
+import com.bahar.navigation.location.CoordinateFormat
+import com.bahar.navigation.location.CoordinateUtils
 import com.bahar.navigation.location.MarineCompassEngine
 import com.bahar.navigation.location.MarineLocationFix
 import com.bahar.navigation.location.OfflineGpsEngine
+import com.bahar.navigation.location.TripComputerState
+import com.bahar.navigation.ui.components.TripComputerCard
 import kotlin.math.roundToInt
 
 @Composable
@@ -49,6 +56,9 @@ fun CompassNavigationScreen(
     compassReading: CompassReading,
     targetWaypoint: WaypointEntity?,
     homePortWaypoint: WaypointEntity?,
+    tripState: TripComputerState = TripComputerState(),
+    coordinateFormat: CoordinateFormat = CoordinateFormat.DECIMAL_DEGREES,
+    onResetTrip: () -> Unit = {},
     onNavigateToPort: () -> Unit,
     onSwitchToMap: () -> Unit
 ) {
@@ -269,8 +279,39 @@ fun CompassNavigationScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                 }
+
+                val displayedCoords = when {
+                    targetWaypoint != null -> CoordinateUtils.formatPair(
+                        targetWaypoint.latitude,
+                        targetWaypoint.longitude,
+                        coordinateFormat
+                    )
+                    currentFix != null && (currentFix.latitude != 0.0 || currentFix.longitude != 0.0) -> CoordinateUtils.formatPair(
+                        currentFix.latitude,
+                        currentFix.longitude,
+                        coordinateFormat
+                    )
+                    else -> null
+                }
+                if (displayedCoords != null) {
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                        Text(
+                            text = displayedCoords,
+                            fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
             }
         }
+
+        TripComputerCard(
+            tripState = tripState,
+            onResetTrip = onResetTrip
+        )
 
         Row(
             modifier = Modifier.fillMaxWidth(),

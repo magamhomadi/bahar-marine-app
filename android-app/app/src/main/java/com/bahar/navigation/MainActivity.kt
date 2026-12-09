@@ -107,6 +107,7 @@ import com.bahar.navigation.license.SubscriptionManager
 import com.bahar.navigation.location.ActiveFamilySafetyTrip
 import com.bahar.navigation.location.ActiveNavigationHolder
 import com.bahar.navigation.location.CompassReading
+import com.bahar.navigation.location.CoordinateUtils
 import com.bahar.navigation.location.FamilyContact
 import com.bahar.navigation.location.FamilySafetyManager
 import com.bahar.navigation.location.FamilySafetyProfile
@@ -118,6 +119,7 @@ import com.bahar.navigation.location.NavigationBannerAlert
 import com.bahar.navigation.location.NavigationSafetyAlertManager
 import com.bahar.navigation.location.OfflineGpsEngine
 import com.bahar.navigation.location.SignalMonitorEngine
+import com.bahar.navigation.location.TripComputer
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
 import com.bahar.navigation.maps.MapLibreNetworkConfig
 import com.bahar.navigation.maps.OfflineMapManager
@@ -126,8 +128,10 @@ import com.bahar.navigation.nearby.NearbyBoatShareManager
 import com.bahar.navigation.nearby.SharedMarinePacket
 import com.bahar.navigation.service.TrackRecordingService
 import com.bahar.navigation.ui.components.BaharIcons
+import com.bahar.navigation.ui.components.CoordinateFormatSettingsDialog
 import com.bahar.navigation.ui.components.FamilyMessageDispatchDialog
 import com.bahar.navigation.ui.components.FamilySafetySettingsDialog
+import com.bahar.navigation.ui.components.ManualCoordinateInputDialog
 import com.bahar.navigation.ui.components.MapDownloadSettingsDialog
 import com.bahar.navigation.ui.components.NearbyShareDialog
 import com.bahar.navigation.ui.components.QuickCatchLogDialog
@@ -160,6 +164,8 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         MapLibreNetworkConfig.ensureConfigured(this)
+        CoordinateUtils.init(this)
+        TripComputer.init(this)
 
         val db = AppDatabase.getInstance(this)
         val subscriptionManager = SubscriptionManager(this)
@@ -283,11 +289,16 @@ private fun BaharRootApp(
 
     var showFamilySafetySettingsDialog by remember { mutableStateOf(false) }
     var showFamilyMessageDispatchDialog by remember { mutableStateOf(false) }
+    var showManualCoordinateDialog by remember { mutableStateOf(false) }
+    var showCoordinateFormatDialog by remember { mutableStateOf(false) }
+    var isRulerActive by remember { mutableStateOf(false) }
     var familyDispatchTitle by remember { mutableStateOf("") }
     var familyDispatchSubtitle by remember { mutableStateOf("") }
     var familyDispatchMessage by remember { mutableStateOf("") }
     var familyDispatchType by remember { mutableIntStateOf(0) }
 
+    val coordinateFormat by CoordinateUtils.displayFormat.collectAsState()
+    val tripComputerState by TripComputer.state.collectAsState()
     val subState by subscriptionManager.state.collectAsState()
     val waypoints by db.waypointDao().observeAll().collectAsState(initial = emptyList())
     val marineZones by db.marineZoneDao().observeAll().collectAsState(initial = emptyList())
@@ -478,6 +489,7 @@ private fun BaharRootApp(
             gpsEngine.observeMarineLocation().collect { fix ->
                 currentFix = fix
                 ActiveNavigationHolder.updateLiveLocation(fix)
+                TripComputer.onLocationFix(fix)
             }
         }
     }
@@ -1078,6 +1090,50 @@ private fun BaharRootApp(
 
                                 DropdownMenuItem(
                                     text = {
+                                        Text(
+                                            text = "إدخال إحداثيات يدوياً (ماجلان)",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    onClick = {
+                                        showMoreDropdown = false
+                                        showManualCoordinateDialog = true
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "قياس المسافة",
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (isRulerActive) {
+                                            Icon(Icons.Default.Check, contentDescription = null)
+                                        }
+                                    },
+                                    onClick = {
+                                        isRulerActive = !isRulerActive
+                                        if (isRulerActive) {
+                                            activeView = BaharViewMode.MAP
+                                        }
+                                        showMoreDropdown = false
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
+                                        Text("إعدادات صيغة الإحداثيات (${coordinateFormat.shortLabelAr})")
+                                    },
+                                    onClick = {
+                                        showMoreDropdown = false
+                                        showCoordinateFormatDialog = true
+                                    }
+                                )
+
+                                DropdownMenuItem(
+                                    text = {
                                         Text(if (isRecordingTrack) "إيقاف تسجيل المسار" else "بدء تسجيل مسار الرحلة")
                                     },
                                     onClick = {
@@ -1310,7 +1366,10 @@ private fun BaharRootApp(
                              familyDispatchMessage = pendingMsg
                              familyDispatchType = 1
                              showFamilyMessageDispatchDialog = true
-                         }
+                         },
+                         coordinateFormat = coordinateFormat,
+                         isRulerActive = isRulerActive,
+                         onCloseRuler = { isRulerActive = false }
                      )
 
                     BaharViewMode.COMPASS -> CompassNavigationScreen(
@@ -1318,6 +1377,14 @@ private fun BaharRootApp(
                         compassReading = compassReading,
                         targetWaypoint = targetWaypoint ?: activeRouteState.currentTarget,
                         homePortWaypoint = homePortWaypoint,
+                        tripState = tripComputerState,
+                        coordinateFormat = coordinateFormat,
+                        onResetTrip = {
+                            TripComputer.reset()
+                            scope.launch {
+                                snackbarHostState.showSnackbar("تم تصفير عداد الرحلة ✓")
+                            }
+                        },
                         onNavigateToPort = { handleReturnToPortOrSetPort() },
                         onSwitchToMap = { activeView = BaharViewMode.MAP }
                     )
@@ -1442,6 +1509,26 @@ private fun BaharRootApp(
                                         maxLines = 1
                                     )
                                 }
+                            }
+                        }
+
+                        item {
+                            OutlinedButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    showManualCoordinateDialog = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 46.dp)
+                            ) {
+                                Text(
+                                    text = "إدخال إحداثيات يدوياً (ماجلان / عشري / DMS)",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
@@ -1576,7 +1663,7 @@ private fun BaharRootApp(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = "${wp.category.labelAr} · ${"%.4f".format(wp.latitude)}, ${"%.4f".format(wp.longitude)}",
+                                            text = "${wp.category.labelAr} · ${CoordinateUtils.formatPair(wp.latitude, wp.longitude, coordinateFormat)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -2169,6 +2256,48 @@ private fun BaharRootApp(
                     requestMapSnapshotExport(MapSnapshotDestination.SAVE_GALLERY)
                 },
                 onDismiss = { showShareExportDialog = false }
+            )
+        }
+
+        if (showManualCoordinateDialog) {
+            val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+            ManualCoordinateInputDialog(
+                defaultLatitude = validFix?.latitude ?: initialAnchorLat,
+                defaultLongitude = validFix?.longitude ?: initialAnchorLon,
+                suggestedIndex = waypoints.size + 1,
+                initialFormat = coordinateFormat,
+                onNavigateImmediately = { wp ->
+                    showManualCoordinateDialog = false
+                    startRouteOnMap(wp, switchToMap = false)
+                    activeView = BaharViewMode.COMPASS
+                },
+                onSaveNewWaypoint = { wp ->
+                    scope.launch {
+                        val count = db.waypointDao().getCount()
+                        if (!subscriptionManager.canAddWaypoint(count)) {
+                            showManualCoordinateDialog = false
+                            upgradeGateFeature = "حفظ أكثر من ${SubscriptionManager.MAX_FREE_WAYPOINTS} نقاط بحرية"
+                        } else {
+                            db.waypointDao().insert(wp)
+                            showManualCoordinateDialog = false
+                            snackbarHostState.showSnackbar("تم حفظ \"${wp.name}\" بنجاح ✓")
+                        }
+                    }
+                },
+                onDismiss = { showManualCoordinateDialog = false }
+            )
+        }
+
+        if (showCoordinateFormatDialog) {
+            CoordinateFormatSettingsDialog(
+                currentFormat = coordinateFormat,
+                onSelectFormat = { chosen ->
+                    CoordinateUtils.setDisplayFormat(context, chosen)
+                    scope.launch {
+                        snackbarHostState.showSnackbar("تم ضبط صيغة العرض: ${chosen.shortLabelAr}")
+                    }
+                },
+                onDismiss = { showCoordinateFormatDialog = false }
             )
         }
 
