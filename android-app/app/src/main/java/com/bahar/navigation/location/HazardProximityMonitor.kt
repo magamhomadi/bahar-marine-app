@@ -38,7 +38,7 @@ class HazardProximityMonitor(context: Context) {
         var closest: HazardProximityAlert? = null
 
         for (zone in zones) {
-            if (zone.type != MarineZoneType.DANGER_REEF) continue
+            if (zone.type != MarineZoneType.DANGER_REEF && zone.type != MarineZoneType.SHALLOW_SHOAL) continue
             val centerDist = OfflineGpsEngine.distanceMeters(
                 fix.latitude,
                 fix.longitude,
@@ -50,18 +50,23 @@ class HazardProximityMonitor(context: Context) {
             if (edgeDist <= thresholdMeters || centerDist <= thresholdMeters) {
                 val effectiveDist = minOf(centerDist, edgeDist)
                 if (closest == null || effectiveDist < closest.distanceMeters) {
+                    val fallbackDesc = if (zone.type == MarineZoneType.SHALLOW_SHOAL) {
+                        "عارية / منطقة ضحلة — احذر انخفاض العمق"
+                    } else {
+                        "منطقة شعاب وخطر ملاحية"
+                    }
                     closest = HazardProximityAlert(
                         hazardId = "zone_${zone.id}",
                         hazardName = zone.name,
                         distanceMeters = effectiveDist,
-                        description = zone.description.ifBlank { "منطقة شعاب وخطر ملاحية" }
+                        description = zone.description.ifBlank { fallbackDesc }
                     )
                 }
             }
         }
 
         for (wp in waypoints) {
-            if (wp.category != WaypointCategory.HAZARD_REEF) continue
+            if (wp.category != WaypointCategory.HAZARD_REEF && wp.category != WaypointCategory.SHALLOW_SHOAL) continue
             val dist = OfflineGpsEngine.distanceMeters(
                 fix.latitude,
                 fix.longitude,
@@ -70,11 +75,16 @@ class HazardProximityMonitor(context: Context) {
             )
             if (dist <= thresholdMeters) {
                 if (closest == null || dist < closest.distanceMeters) {
+                    val fallbackDesc = if (wp.category == WaypointCategory.SHALLOW_SHOAL) {
+                        "عارية / منطقة ضحلة محفوظة على الخريطة"
+                    } else {
+                        "نقطة خطر محفوظة على الخريطة"
+                    }
                     closest = HazardProximityAlert(
                         hazardId = "wp_${wp.id}",
                         hazardName = wp.name,
                         distanceMeters = dist,
-                        description = wp.notes.ifBlank { "نقطة خطر محفوظة على الخريطة" }
+                        description = wp.notes.ifBlank { fallbackDesc }
                     )
                 }
             }

@@ -31,6 +31,7 @@ import org.json.JSONObject
 
 enum class MarineSharePacketType(val labelAr: String, val category: WaypointCategory) {
     FISHING_SPOT("موقع صيد وفير", WaypointCategory.FISHING_SPOT),
+    SHALLOW_SHOAL("تحذير عارية / منطقة ضحلة", WaypointCategory.SHALLOW_SHOAL),
     SIGNAL_POINT("نقطة تغطية اتصال", WaypointCategory.SIGNAL_COVERAGE),
     DANGER_WARNING("تحذير منطقة خطرة", WaypointCategory.HAZARD_REEF),
     SOS_DISTRESS("نداء استغاثة SOS", WaypointCategory.HAZARD_REEF)

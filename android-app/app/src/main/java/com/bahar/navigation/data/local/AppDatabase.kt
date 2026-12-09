@@ -178,6 +178,17 @@ abstract class AppDatabase : RoomDatabase() {
                     seasonLabel = "طوال الموسم",
                     description = "قاع رملي مرجاني عمق 14-18 متر مناسب للحداق",
                     source = "seed"
+                ),
+                MarineZoneEntity(
+                    id = "seed_shoal_tarout",
+                    name = "عارية رأس تنورة الضحلة",
+                    type = MarineZoneType.SHALLOW_SHOAL,
+                    latitude = 26.6450,
+                    longitude = 50.1750,
+                    radiusMeters = 340.0,
+                    seasonLabel = "طوال العام",
+                    description = "منطقة ضحلة وعارية رملية — يقل العمق عن 1.5 متر عند الجزر",
+                    source = "seed"
                 )
             )
             db.marineZoneDao().upsertAll(defaults)

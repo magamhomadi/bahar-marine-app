@@ -40,6 +40,12 @@ android {
             "MARINE_ZONES_URL",
             "\"https://firestore.googleapis.com/v1/projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/marine_zones\""
         )
+
+        buildConfigField(
+            "String",
+            "APP_RELEASE_URL",
+            "\"https://firestore.googleapis.com/v1/projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/releases/latest\""
+        )
     }
 
     signingConfigs {

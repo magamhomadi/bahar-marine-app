@@ -53,7 +53,11 @@ data class NavigationMetrics(
     val crossTrackDeviationMeters: Double,
     val isOffCourse: Boolean,
     val isArrived: Boolean,
-    val routeStatusLabelAr: String
+    val routeStatusLabelAr: String,
+    val totalRouteDistanceMeters: Double = distanceMeters,
+    val totalRouteDistanceNm: Double = distanceNm,
+    val totalRouteDistanceKm: Double = distanceMeters / 1000.0,
+    val totalRouteEtaTextAr: String = etaTextAr
 )
 
 object MarineNavigationMath {
@@ -178,6 +182,28 @@ object MarineNavigationMath {
             else -> "في المسار ✓"
         }
 
+        var totalRouteMeters = distM
+        val rem = routeState.remainingWaypoints
+        for (i in 0 until rem.size - 1) {
+            totalRouteMeters += OfflineGpsEngine.distanceMeters(
+                rem[i].latitude,
+                rem[i].longitude,
+                rem[i + 1].latitude,
+                rem[i + 1].longitude
+            )
+        }
+        val totalRouteNm = totalRouteMeters / METERS_PER_NAUTICAL_MILE
+        val totalRouteKm = totalRouteMeters / 1000.0
+        val totalRouteEta = if (fix == null) {
+            "بانتظار GPS"
+        } else if (isArrived && rem.size <= 1) {
+            "وصلت"
+        } else if (fix.speedKnots >= 0.5) {
+            formatEtaArabic(totalRouteNm, fix.speedKnots)
+        } else {
+            formatEtaArabic(totalRouteNm, 15.0)
+        }
+
         return NavigationMetrics(
             targetWaypoint = target,
             targetName = target.name,
@@ -192,7 +218,11 @@ object MarineNavigationMath {
             crossTrackDeviationMeters = crossTrack,
             isOffCourse = isOffCourse,
             isArrived = isArrived,
-            routeStatusLabelAr = statusLabel
+            routeStatusLabelAr = statusLabel,
+            totalRouteDistanceMeters = totalRouteMeters,
+            totalRouteDistanceNm = totalRouteNm,
+            totalRouteDistanceKm = totalRouteKm,
+            totalRouteEtaTextAr = totalRouteEta
         )
     }
 }
@@ -213,6 +243,18 @@ object ActiveNavigationHolder {
     fun startSingleRoute(target: WaypointEntity, boatLat: Double?, boatLon: Double?) {
         val next = ActiveRouteState(
             routeWaypoints = listOf(target),
+            currentLegIndex = 0,
+            currentLegStartLat = boatLat,
+            currentLegStartLon = boatLon
+        )
+        _routeState.value = next
+        _liveMetrics.value = MarineNavigationMath.evaluateMetrics(_latestFix.value, next)
+    }
+
+    fun startMultiWaypointRoute(waypoints: List<WaypointEntity>, boatLat: Double?, boatLon: Double?) {
+        if (waypoints.isEmpty()) return
+        val next = ActiveRouteState(
+            routeWaypoints = waypoints,
             currentLegIndex = 0,
             currentLegStartLat = boatLat,
             currentLegStartLon = boatLon

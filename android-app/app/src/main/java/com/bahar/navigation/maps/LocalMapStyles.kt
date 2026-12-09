@@ -528,62 +528,353 @@ enum class MarineMapLayerMode(
     )
 }
 
-fun buildMarineLayerStyleJson(mode: MarineMapLayerMode, isNightAmoled: Boolean): String {
+fun buildMarineLayerStyleJson(
+    mode: MarineMapLayerMode,
+    isNightAmoled: Boolean,
+    useVectorLabelsFallback: Boolean = false
+): String {
     val bgColor = if (isNightAmoled) "#041224" else "#CFE8F7"
-    val baseBrightness = if (isNightAmoled && mode == MarineMapLayerMode.COAST_OSM) {
-        """
-        "paint": {
-          "raster-brightness-max": 0.58,
-          "raster-contrast": 0.12,
-          "raster-saturation": -0.25
+    val supportsMarineLabels = mode == MarineMapLayerMode.SATELLITE_MARINE ||
+        mode == MarineMapLayerMode.OCEAN_BATHYMETRY
+
+    val sources = JSONObject().apply {
+        put(
+            "marine_base_raster",
+            JSONObject().apply {
+                put("type", "raster")
+                put("tiles", JSONArray().put(mode.baseTileUrl))
+                put("tileSize", 256)
+                put("maxzoom", mode.maxZoom)
+            }
+        )
+        put(
+            "openseamap_seamarks",
+            JSONObject().apply {
+                put("type", "raster")
+                put("tiles", JSONArray().put("https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"))
+                put("tileSize", 256)
+                put("maxzoom", 18)
+            }
+        )
+        if (supportsMarineLabels) {
+            put(
+                "esri_reference_labels",
+                JSONObject().apply {
+                    put("type", "raster")
+                    put(
+                        "tiles",
+                        JSONArray().put(
+                            "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}"
+                        )
+                    )
+                    put("tileSize", 256)
+                    put("maxzoom", 16)
+                }
+            )
+            if (!useVectorLabelsFallback) {
+                put(
+                    "openfreemap_planet",
+                    JSONObject().apply {
+                        put("type", "vector")
+                        put("url", "https://tiles.openfreemap.org/planet")
+                    }
+                )
+            }
         }
-        """.trimIndent()
-    } else {
-        """
-        "paint": {
-          "raster-opacity": 1.0
-        }
-        """.trimIndent()
     }
 
-    return """
-        {
-          "version": 8,
-          "name": "BaharMarineLayerStyle",
-          "sources": {
-            "marine_base_raster": {
-              "type": "raster",
-              "tiles": ["${mode.baseTileUrl}"],
-              "tileSize": 256,
-              "maxzoom": ${mode.maxZoom}
-            },
-            "openseamap_seamarks": {
-              "type": "raster",
-              "tiles": ["https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"],
-              "tileSize": 256,
-              "maxzoom": 18
+    val basePaint = JSONObject().apply {
+        when (mode) {
+            MarineMapLayerMode.SATELLITE_MARINE -> {
+                put("raster-opacity", 1.0)
+                if (isNightAmoled) {
+                    put("raster-contrast", 0.22)
+                    put("raster-saturation", 0.10)
+                    put("raster-brightness-max", 0.78)
+                } else {
+                    // Crisp contrast & saturation boost reveals shallow reefs, sandbars & shoals clearly
+                    put("raster-contrast", 0.24)
+                    put("raster-saturation", 0.22)
+                    put("raster-brightness-min", 0.02)
+                    put("raster-brightness-max", 1.0)
+                }
             }
-          },
-          "layers": [
-            {
-              "id": "bg",
-              "type": "background",
-              "paint": { "background-color": "$bgColor" }
-            },
-            {
-              "id": "marine_base_layer",
-              "type": "raster",
-              "source": "marine_base_raster",
-              $baseBrightness
-            },
-            {
-              "id": "openseamap_layer",
-              "type": "raster",
-              "source": "openseamap_seamarks",
-              "paint": { "raster-opacity": 0.95 }
+            MarineMapLayerMode.OCEAN_BATHYMETRY -> {
+                put("raster-opacity", 1.0)
+                if (isNightAmoled) {
+                    put("raster-brightness-max", 0.65)
+                    put("raster-contrast", 0.18)
+                } else {
+                    put("raster-contrast", 0.14)
+                }
             }
-          ]
+            MarineMapLayerMode.COAST_OSM -> {
+                if (isNightAmoled) {
+                    put("raster-brightness-max", 0.58)
+                    put("raster-contrast", 0.12)
+                    put("raster-saturation", -0.25)
+                } else {
+                    put("raster-opacity", 1.0)
+                }
+            }
         }
-    """.trimIndent()
+    }
+
+    val layers = JSONArray().apply {
+        put(
+            JSONObject().apply {
+                put("id", "bg")
+                put("type", "background")
+                put("paint", JSONObject().put("background-color", bgColor))
+            }
+        )
+        put(
+            JSONObject().apply {
+                put("id", "marine_base_layer")
+                put("type", "raster")
+                put("source", "marine_base_raster")
+                put("paint", basePaint)
+            }
+        )
+        if (supportsMarineLabels) {
+            put(
+                JSONObject().apply {
+                    put("id", "esri_reference_fallback_layer")
+                    put("type", "raster")
+                    put("source", "esri_reference_labels")
+                    put(
+                        "layout",
+                        JSONObject().put(
+                            "visibility",
+                            if (useVectorLabelsFallback) "visible" else "none"
+                        )
+                    )
+                    put("paint", JSONObject().put("raster-opacity", 0.94))
+                }
+            )
+        }
+        put(
+            JSONObject().apply {
+                put("id", "openseamap_layer")
+                put("type", "raster")
+                put("source", "openseamap_seamarks")
+                put("paint", JSONObject().put("raster-opacity", 0.98))
+            }
+        )
+
+        if (supportsMarineLabels && !useVectorLabelsFallback) {
+            val arabicNameCoalesce = JSONArray().apply {
+                put("coalesce")
+                put(JSONArray().put("get").put("name:ar"))
+                put(JSONArray().put("get").put("name"))
+            }
+            val labelPaint = JSONObject().apply {
+                put("text-color", "#FFFFFF")
+                put("text-halo-color", "#000000")
+                put("text-halo-width", 1.5)
+            }
+
+            // 1. Seas, oceans, bays, gulfs & straits
+            put(
+                JSONObject().apply {
+                    put("id", "ofm_marine_water_labels")
+                    put("type", "symbol")
+                    put("source", "openfreemap_planet")
+                    put("source-layer", "water_name")
+                    put("minzoom", 2)
+                    put(
+                        "filter",
+                        JSONArray().apply {
+                            put("any")
+                            put(JSONArray().put("!").put(JSONArray().put("has").put("class")))
+                            put(
+                                JSONArray().apply {
+                                    put("in")
+                                    put(JSONArray().put("get").put("class"))
+                                    put(
+                                        JSONArray().apply {
+                                            put("literal")
+                                            put(
+                                                JSONArray()
+                                                    .put("ocean")
+                                                    .put("sea")
+                                                    .put("bay")
+                                                    .put("gulf")
+                                                    .put("strait")
+                                                    .put("lagoon")
+                                                    .put("lake")
+                                            )
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "layout",
+                        JSONObject().apply {
+                            put("text-field", arabicNameCoalesce)
+                            put("text-font", JSONArray().put("Noto Sans Regular"))
+                            put(
+                                "text-size",
+                                JSONArray().apply {
+                                    put("interpolate")
+                                    put(JSONArray().put("linear"))
+                                    put(JSONArray().put("zoom"))
+                                    put(3); put(13)
+                                    put(8); put(16)
+                                    put(12); put(18)
+                                }
+                            )
+                            put("text-max-width", 8)
+                            put("text-padding", 4)
+                        }
+                    )
+                    put("paint", labelPaint)
+                }
+            )
+
+            // 2. Cities, towns, villages & islands
+            put(
+                JSONObject().apply {
+                    put("id", "ofm_marine_place_labels")
+                    put("type", "symbol")
+                    put("source", "openfreemap_planet")
+                    put("source-layer", "place")
+                    put("minzoom", 4)
+                    put(
+                        "filter",
+                        JSONArray().apply {
+                            put("in")
+                            put(JSONArray().put("get").put("class"))
+                            put(
+                                JSONArray().apply {
+                                    put("literal")
+                                    put(
+                                        JSONArray()
+                                            .put("city")
+                                            .put("town")
+                                            .put("village")
+                                            .put("island")
+                                            .put("islet")
+                                            .put("archipelago")
+                                    )
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "layout",
+                        JSONObject().apply {
+                            put("text-field", arabicNameCoalesce)
+                            put("text-font", JSONArray().put("Noto Sans Regular"))
+                            put(
+                                "text-size",
+                                JSONArray().apply {
+                                    put("interpolate")
+                                    put(JSONArray().put("linear"))
+                                    put(JSONArray().put("zoom"))
+                                    put(4); put(11)
+                                    put(8); put(14)
+                                    put(13); put(17)
+                                }
+                            )
+                            put("text-max-width", 8)
+                            put("text-padding", 3)
+                        }
+                    )
+                    put("paint", labelPaint)
+                }
+            )
+
+            // 3. Ports, harbors & marinas
+            put(
+                JSONObject().apply {
+                    put("id", "ofm_marine_port_labels")
+                    put("type", "symbol")
+                    put("source", "openfreemap_planet")
+                    put("source-layer", "poi")
+                    put("minzoom", 9)
+                    put(
+                        "filter",
+                        JSONArray().apply {
+                            put("any")
+                            put(
+                                JSONArray().apply {
+                                    put("in")
+                                    put(JSONArray().put("get").put("class"))
+                                    put(
+                                        JSONArray().apply {
+                                            put("literal")
+                                            put(
+                                                JSONArray()
+                                                    .put("harbor")
+                                                    .put("marina")
+                                                    .put("ferry_terminal")
+                                                    .put("port")
+                                            )
+                                        }
+                                    )
+                                }
+                            )
+                            put(
+                                JSONArray().apply {
+                                    put("in")
+                                    put(JSONArray().put("get").put("subclass"))
+                                    put(
+                                        JSONArray().apply {
+                                            put("literal")
+                                            put(
+                                                JSONArray()
+                                                    .put("harbour")
+                                                    .put("harbor")
+                                                    .put("marina")
+                                                    .put("dock")
+                                                    .put("ferry_terminal")
+                                                    .put("slipway")
+                                                    .put("pier")
+                                                    .put("port")
+                                            )
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                    )
+                    put(
+                        "layout",
+                        JSONObject().apply {
+                            put("text-field", arabicNameCoalesce)
+                            put("text-font", JSONArray().put("Noto Sans Regular"))
+                            put(
+                                "text-size",
+                                JSONArray().apply {
+                                    put("interpolate")
+                                    put(JSONArray().put("linear"))
+                                    put(JSONArray().put("zoom"))
+                                    put(9); put(11)
+                                    put(13); put(14)
+                                    put(16); put(15)
+                                }
+                            )
+                            put("text-max-width", 8)
+                            put("text-padding", 2)
+                        }
+                    )
+                    put("paint", labelPaint)
+                }
+            )
+        }
+    }
+
+    return JSONObject().apply {
+        put("version", 8)
+        put("name", "BaharMarineLayerStyle")
+        if (supportsMarineLabels) {
+            put("glyphs", "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf")
+        }
+        put("sources", sources)
+        put("layers", layers)
+    }.toString()
 }
 

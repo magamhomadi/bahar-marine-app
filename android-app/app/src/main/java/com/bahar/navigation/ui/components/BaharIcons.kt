@@ -564,5 +564,140 @@ object BaharIcons {
             }
         }.build()
     }
+
+    val ScreenRotate: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharScreenRotate",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(16.48f, 2.52f)
+                curveTo(19.75f, 4.1f, 22.0f, 7.45f, 22.0f, 11.3f)
+                horizontalLineTo(20.5f)
+                curveTo(20.5f, 8.1f, 18.62f, 5.34f, 15.86f, 4.0f)
+                lineTo(14.74f, 6.22f)
+                lineTo(12.24f, 2.22f)
+                lineTo(16.92f, 1.44f)
+                lineTo(16.48f, 2.52f)
+                close()
+                moveTo(7.52f, 21.48f)
+                curveTo(4.25f, 19.9f, 2.0f, 16.55f, 2.0f, 12.7f)
+                horizontalLineTo(3.5f)
+                curveTo(3.5f, 15.9f, 5.38f, 18.66f, 8.14f, 20.0f)
+                lineTo(9.26f, 17.78f)
+                lineTo(11.76f, 21.78f)
+                lineTo(7.08f, 22.56f)
+                lineTo(7.52f, 21.48f)
+                close()
+                moveTo(10.23f, 5.75f)
+                lineTo(18.25f, 13.77f)
+                curveTo(18.84f, 14.36f, 18.84f, 15.31f, 18.25f, 15.9f)
+                lineTo(15.9f, 18.25f)
+                curveTo(15.31f, 18.84f, 14.36f, 18.84f, 13.77f, 18.25f)
+                lineTo(5.75f, 10.23f)
+                curveTo(5.16f, 9.64f, 5.16f, 8.69f, 5.75f, 8.1f)
+                lineTo(8.1f, 5.75f)
+                curveTo(8.69f, 5.16f, 9.64f, 5.16f, 10.23f, 5.75f)
+                close()
+                moveTo(7.17f, 9.17f)
+                lineTo(14.83f, 16.83f)
+                lineTo(16.83f, 14.83f)
+                lineTo(9.17f, 7.17f)
+                lineTo(7.17f, 9.17f)
+                close()
+            }
+        }.build()
+    }
+
+    val CrosshairRoute: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharCrosshairRoute",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(19f, 15.18f)
+                verticalLineTo(7f)
+                curveTo(19f, 4.79f, 17.21f, 3f, 15f, 3f)
+                curveTo(12.79f, 3f, 11f, 4.79f, 11f, 7f)
+                verticalLineTo(17f)
+                curveTo(11f, 18.1f, 10.1f, 19f, 9f, 19f)
+                curveTo(7.9f, 19f, 7f, 18.1f, 7f, 17f)
+                verticalLineTo(8.82f)
+                curveTo(8.16f, 8.4f, 9f, 7.3f, 9f, 6f)
+                curveTo(9f, 4.34f, 7.66f, 3f, 6f, 3f)
+                curveTo(4.34f, 3f, 3f, 4.34f, 3f, 6f)
+                curveTo(3f, 7.3f, 3.84f, 8.4f, 5f, 8.82f)
+                verticalLineTo(17f)
+                curveTo(5f, 19.21f, 6.79f, 21f, 9f, 21f)
+                curveTo(11.21f, 21f, 13f, 19.21f, 13f, 17f)
+                verticalLineTo(7f)
+                curveTo(13f, 5.9f, 13.9f, 5f, 15f, 5f)
+                curveTo(16.1f, 5f, 17f, 5.9f, 17f, 7f)
+                verticalLineTo(15.18f)
+                curveTo(15.84f, 15.6f, 15f, 16.7f, 15f, 18f)
+                curveTo(15f, 19.66f, 16.34f, 21f, 18f, 21f)
+                curveTo(19.66f, 21f, 21f, 19.66f, 21f, 18f)
+                curveTo(21f, 16.7f, 20.16f, 15.6f, 19f, 15.18f)
+                close()
+                moveTo(6f, 7f)
+                curveTo(5.45f, 7f, 5f, 6.55f, 5f, 6f)
+                curveTo(5f, 5.45f, 5.45f, 5f, 6f, 5f)
+                curveTo(6.55f, 5f, 7f, 5.45f, 7f, 6f)
+                curveTo(7f, 6.55f, 6.55f, 7f, 6f, 7f)
+                close()
+                moveTo(18f, 19f)
+                curveTo(17.45f, 19f, 17f, 18.55f, 17f, 18f)
+                curveTo(17f, 17.45f, 17.45f, 17f, 18f, 17f)
+                curveTo(18.55f, 17f, 19f, 17.45f, 19f, 18f)
+                curveTo(19f, 18.55f, 18.55f, 19f, 18f, 19f)
+                close()
+            }
+        }.build()
+    }
+
+    val SystemUpdate: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharSystemUpdate",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(17f, 1.01f)
+                lineTo(7f, 1f)
+                curveTo(5.9f, 1f, 5f, 1.9f, 5f, 3f)
+                verticalLineTo(21f)
+                curveTo(5f, 22.1f, 5.9f, 23f, 7f, 23f)
+                horizontalLineTo(17f)
+                curveTo(18.1f, 23f, 19f, 22.1f, 19f, 21f)
+                verticalLineTo(3f)
+                curveTo(19f, 1.9f, 18.1f, 1.01f, 17f, 1.01f)
+                close()
+                moveTo(17f, 19f)
+                horizontalLineTo(7f)
+                verticalLineTo(5f)
+                horizontalLineTo(17f)
+                verticalLineTo(19f)
+                close()
+                moveTo(16f, 13f)
+                horizontalLineTo(13f)
+                verticalLineTo(8f)
+                horizontalLineTo(11f)
+                verticalLineTo(13f)
+                horizontalLineTo(8f)
+                lineTo(12f, 17f)
+                lineTo(16f, 13f)
+                close()
+            }
+        }.build()
+    }
 }
+
 

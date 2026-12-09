@@ -7,6 +7,7 @@ import androidx.room.PrimaryKey
 
 enum class WaypointCategory(val labelAr: String) {
     FISHING_SPOT("موقع صيد"),
+    SHALLOW_SHOAL("عارية / منطقة ضحلة"),
     SIGNAL_COVERAGE("نقطة تغطية اتصال"),
     HAZARD_REEF("منطقة خطر / شعاب"),
     HOME_PORT("الميناء / الانطلاق")
@@ -14,6 +15,7 @@ enum class WaypointCategory(val labelAr: String) {
 
 enum class MarineZoneType(val labelAr: String) {
     DANGER_REEF("منطقة خطرة / شعاب"),
+    SHALLOW_SHOAL("عارية / منطقة ضحلة"),
     FISHING_HOTSPOT("منطقة صيد وفيرة")
 }
 

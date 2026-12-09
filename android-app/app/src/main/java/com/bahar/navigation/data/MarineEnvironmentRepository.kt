@@ -146,10 +146,15 @@ class MarineEnvironmentRepository(context: Context) {
                     val name = readFirestoreString(fields, "name")
                     if (name.isBlank()) continue
                     val rawType = readFirestoreString(fields, "type").lowercase()
-                    val zoneType = if (rawType == "danger" || rawType == "danger_reef") {
-                        MarineZoneType.DANGER_REEF
-                    } else {
-                        MarineZoneType.FISHING_HOTSPOT
+                    val zoneType = when {
+                        rawType == "shoal" ||
+                            rawType == "shallow" ||
+                            rawType == "shallow_shoal" ||
+                            rawType == "sandbar" ||
+                            rawType.contains("عارية") ||
+                            rawType.contains("ضحل") -> MarineZoneType.SHALLOW_SHOAL
+                        rawType == "danger" || rawType == "danger_reef" -> MarineZoneType.DANGER_REEF
+                        else -> MarineZoneType.FISHING_HOTSPOT
                     }
                     val lat = readFirestoreDouble(fields, "latitude") ?: continue
                     val lon = readFirestoreDouble(fields, "longitude") ?: continue

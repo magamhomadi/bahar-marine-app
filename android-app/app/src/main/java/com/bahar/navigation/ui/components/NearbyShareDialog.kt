@@ -215,6 +215,7 @@ fun NearbyShareDialog(
                 if (preselectedWaypoint != null) {
                     item {
                         val packetType = when (preselectedWaypoint.category) {
+                            WaypointCategory.SHALLOW_SHOAL -> MarineSharePacketType.SHALLOW_SHOAL
                             WaypointCategory.HAZARD_REEF -> MarineSharePacketType.DANGER_WARNING
                             WaypointCategory.SIGNAL_COVERAGE -> MarineSharePacketType.SIGNAL_POINT
                             else -> MarineSharePacketType.FISHING_SPOT
@@ -327,6 +328,7 @@ fun NearbyShareDialog(
                             enabled = state.connectedCount > 0,
                             onClick = {
                                 val type = when (wp.category) {
+                                    WaypointCategory.SHALLOW_SHOAL -> MarineSharePacketType.SHALLOW_SHOAL
                                     WaypointCategory.HAZARD_REEF -> MarineSharePacketType.DANGER_WARNING
                                     WaypointCategory.SIGNAL_COVERAGE -> MarineSharePacketType.SIGNAL_POINT
                                     else -> MarineSharePacketType.FISHING_SPOT

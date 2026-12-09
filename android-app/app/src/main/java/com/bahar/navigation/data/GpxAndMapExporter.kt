@@ -459,9 +459,10 @@ object GpxAndMapExporter {
             if (inBounds) {
                 dotPaint.color = when (item.category) {
                     WaypointCategory.FISHING_SPOT -> Color.parseColor("#10B981")
+                    WaypointCategory.SHALLOW_SHOAL -> Color.parseColor("#F59E0B")
                     WaypointCategory.HAZARD_REEF -> Color.parseColor("#EF4444")
                     WaypointCategory.SIGNAL_COVERAGE -> Color.parseColor("#38BDF8")
-                    WaypointCategory.HOME_PORT -> Color.parseColor("#F59E0B")
+                    WaypointCategory.HOME_PORT -> Color.parseColor("#D97706")
                 }
 
                 // Draw crisp point marker ring to guarantee visibility even if annotation sprite was subtle
@@ -528,6 +529,7 @@ object GpxAndMapExporter {
     private fun gpxSymbolForCategory(category: WaypointCategory): String {
         return when (category) {
             WaypointCategory.FISHING_SPOT -> "Fishing Area"
+            WaypointCategory.SHALLOW_SHOAL -> "Shallow Area"
             WaypointCategory.HAZARD_REEF -> "Danger Area"
             WaypointCategory.SIGNAL_COVERAGE -> "Flag, Blue"
             WaypointCategory.HOME_PORT -> "Marina"
@@ -545,6 +547,9 @@ object GpxAndMapExporter {
 
         val combined = "$typeText $symText $nameText $descText".lowercase(Locale.US)
         return when {
+            combined.contains("shoal") || combined.contains("shallow") || combined.contains("sandbar") ||
+                combined.contains("عارية") || combined.contains("عواري") || combined.contains("ضحل") ->
+                WaypointCategory.SHALLOW_SHOAL
             combined.contains("danger") || combined.contains("hazard") || combined.contains("reef") ||
                 combined.contains("خطر") || combined.contains("شعاب") || combined.contains("صخور") ->
                 WaypointCategory.HAZARD_REEF
