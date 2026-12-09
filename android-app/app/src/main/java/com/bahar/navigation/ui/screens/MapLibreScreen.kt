@@ -23,7 +23,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
@@ -64,7 +67,9 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bahar.navigation.ai.RecommendedFishingSpot
+import com.bahar.navigation.data.MapSnapshotExportRequest
 import com.bahar.navigation.data.OfflineMarineWeatherCache
+import com.bahar.navigation.data.SnapshotPointLabel
 import com.bahar.navigation.data.local.MarineZoneEntity
 import com.bahar.navigation.data.local.MarineZoneType
 import com.bahar.navigation.data.local.SignalLevel
@@ -88,6 +93,8 @@ import com.bahar.navigation.maps.AutoCacheUiState
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
 import com.bahar.navigation.maps.LocalMapStyles
 import com.bahar.navigation.maps.MapLibreNetworkConfig
+import com.bahar.navigation.maps.MarineMapLayerMode
+import com.bahar.navigation.maps.buildMarineLayerStyleJson
 import com.bahar.navigation.nearby.SharedMarinePacket
 import com.bahar.navigation.ui.components.BaharIcons
 import com.bahar.navigation.ui.components.MarineInfoBar
@@ -107,6 +114,7 @@ import org.maplibre.android.style.layers.Property
 import org.maplibre.android.style.layers.PropertyFactory
 import org.maplibre.android.style.layers.SymbolLayer
 import org.maplibre.android.style.sources.GeoJsonSource
+import kotlinx.coroutines.delay
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -198,6 +206,13 @@ fun MapLibreScreen(
     onArrivedSafely: () -> Unit,
     onSendPendingSafeReturn: () -> Unit,
     onShareWaypoint: (WaypointEntity) -> Unit,
+    onEditWaypoint: (WaypointEntity) -> Unit,
+    onDeleteWaypoint: (WaypointEntity) -> Unit,
+    onSaveAsWaypoint: (WaypointEntity) -> Unit,
+    onOpenShareExport: () -> Unit,
+    pendingMapSnapshotRequest: MapSnapshotExportRequest?,
+    onMapSnapshotCaptured: (Bitmap, List<SnapshotPointLabel>, Int, Int, MapSnapshotExportRequest) -> Unit,
+    onMapSnapshotFailed: (String) -> Unit,
     onNavigateToSos: (SharedMarinePacket) -> Unit,
     onDismissSos: () -> Unit
 ) {
@@ -228,6 +243,15 @@ fun MapLibreScreen(
         activeChartFile?.lastModified()
     ) {
         activeChartFile?.takeIf { LocalMapStyles.isValidLocalChartFile(it) }
+    }
+
+    var selectedLayerMode by remember { mutableStateOf(MarineMapLayerMode.SATELLITE_MARINE) }
+    var useLocalChartFile by remember(
+        validActiveChartFile?.absolutePath,
+        validActiveChartFile?.length(),
+        validActiveChartFile?.lastModified()
+    ) {
+        mutableStateOf(validActiveChartFile != null)
     }
 
     val safeAnchorLat = if (initialAnchorLat == 0.0 && initialAnchorLon == 0.0) {
@@ -373,31 +397,35 @@ fun MapLibreScreen(
     }
 
     val styleSignature = remember(
+        useLocalChartFile,
         validActiveChartFile?.absolutePath,
         validActiveChartFile?.length(),
         validActiveChartFile?.lastModified(),
+        selectedLayerMode,
         isNightAmoled,
         styleAttemptNonce
     ) {
-        val mode = if (isNightAmoled) "night" else "day"
-        if (validActiveChartFile != null) {
-            "chart:${validActiveChartFile.absolutePath}:${validActiveChartFile.length()}:${validActiveChartFile.lastModified()}:$mode:$styleAttemptNonce"
+        val themeMode = if (isNightAmoled) "night" else "day"
+        if (useLocalChartFile && validActiveChartFile != null) {
+            "chart:${validActiveChartFile.absolutePath}:${validActiveChartFile.length()}:${validActiveChartFile.lastModified()}:$themeMode:$styleAttemptNonce"
         } else {
-            "openfreemap_liberty:$mode:$styleAttemptNonce"
+            "marine:${selectedLayerMode.name}:$themeMode:$styleAttemptNonce"
         }
     }
 
     fun buildTargetStyleBuilder(): Style.Builder {
-        return if (validActiveChartFile != null) {
-            val json = LocalMapStyles.buildLocalChartStyleJson(validActiveChartFile, isNightAmoled)
-            Style.Builder().fromJson(json)
+        val json = if (useLocalChartFile && validActiveChartFile != null) {
+            LocalMapStyles.buildLocalChartStyleJson(validActiveChartFile, isNightAmoled)
         } else {
-            Style.Builder().fromUri(AutoOfflineCoastalCacheManager.OPENFREEMAP_LIBERTY_STYLE_URL)
+            buildMarineLayerStyleJson(selectedLayerMode, isNightAmoled)
         }
+        return Style.Builder().fromJson(json)
     }
 
     fun applyStyleNow(map: MapLibreMap) {
-        appliedStyleSignature = styleSignature
+        val targetSignature = styleSignature
+        if (appliedStyleSignature == targetSignature) return
+        appliedStyleSignature = targetSignature
         styleLoaded = false
         mapLoadPhase = MapLoadPhase.LOADING
         map.setStyle(buildTargetStyleBuilder()) { style ->
@@ -424,6 +452,36 @@ fun MapLibreScreen(
         val map = mapInstance ?: return@LaunchedEffect
         if (appliedStyleSignature != styleSignature) {
             applyStyleNow(map)
+        }
+    }
+
+    // Capture MapLibre snapshot (PNG) with visible waypoint screen coordinates when requested
+    LaunchedEffect(pendingMapSnapshotRequest?.id, styleLoaded, mapInstance) {
+        val request = pendingMapSnapshotRequest ?: return@LaunchedEffect
+        val map = mapInstance ?: return@LaunchedEffect
+        if (!styleLoaded) return@LaunchedEffect
+
+        delay(400L)
+        runCatching {
+            val visibleWps = filterWaypointsForMap(waypoints, activeFilter)
+            val labels = visibleWps.map { wp ->
+                val screenPt = map.projection.toScreenLocation(LatLng(wp.latitude, wp.longitude))
+                SnapshotPointLabel(
+                    name = wp.name,
+                    category = wp.category,
+                    screenX = screenPt.x,
+                    screenY = screenPt.y
+                )
+            }
+            val vw = mapView.width
+            val vh = mapView.height
+            map.snapshot(
+                MapLibreMap.SnapshotReadyCallback { snapshotBitmap ->
+                    onMapSnapshotCaptured(snapshotBitmap, labels, vw, vh, request)
+                }
+            )
+        }.onFailure { err ->
+            onMapSnapshotFailed(err.localizedMessage ?: "تعذر التقاط صورة الخريطة")
         }
     }
 
@@ -558,6 +616,9 @@ fun MapLibreScreen(
                 mapView.apply {
                     getMapAsync { map ->
                         mapInstance = map
+                        @Suppress("DEPRECATION")
+                        map.setPrefetchesTiles(true)
+                        map.setPrefetchZoomDelta(4)
                         map.addOnCameraMoveStartedListener { reason ->
                             if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
                                 followBoatCamera = false
@@ -766,7 +827,7 @@ fun MapLibreScreen(
                 val statusBannerText: String? = when {
                     mapLoadPhase == MapLoadPhase.NETWORK_ERROR ->
                         "تعذر تحميل الخريطة: ${mapErrorDetail ?: "تحقق من الشبكة"}"
-                    validActiveChartFile != null ->
+                    useLocalChartFile && validActiveChartFile != null ->
                         "الخريطة محفوظة ✓ (ملف محلي)"
                     autoCacheState.stage == AutoCacheStage.READY ->
                         "الخريطة محفوظة ✓"
@@ -777,8 +838,8 @@ fun MapLibreScreen(
 
                 if (!statusBannerText.isNullOrBlank()) {
                     val isErrorStatus = mapLoadPhase == MapLoadPhase.NETWORK_ERROR ||
-                        (validActiveChartFile == null && autoCacheState.stage == AutoCacheStage.ERROR)
-                    val isReadyStatus = validActiveChartFile != null ||
+                        (!useLocalChartFile && autoCacheState.stage == AutoCacheStage.ERROR)
+                    val isReadyStatus = (useLocalChartFile && validActiveChartFile != null) ||
                         autoCacheState.stage == AutoCacheStage.READY
 
                     Surface(
@@ -832,7 +893,10 @@ fun MapLibreScreen(
                     Box(modifier = Modifier)
                 }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     if (activeSafetyTrip.isActive && activeSafetyTrip.notifyFamilyEnabled) {
                         Surface(
                             color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f),
@@ -876,6 +940,39 @@ fun MapLibreScreen(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
                             )
                         }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                        shape = RoundedCornerShape(12.dp),
+                        tonalElevation = 3.dp,
+                        shadowElevation = 3.dp,
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            if (useLocalChartFile) {
+                                useLocalChartFile = false
+                                selectedLayerMode = MarineMapLayerMode.SATELLITE_MARINE
+                            } else {
+                                selectedLayerMode = when (selectedLayerMode) {
+                                    MarineMapLayerMode.SATELLITE_MARINE -> MarineMapLayerMode.OCEAN_BATHYMETRY
+                                    MarineMapLayerMode.OCEAN_BATHYMETRY -> MarineMapLayerMode.COAST_OSM
+                                    MarineMapLayerMode.COAST_OSM -> MarineMapLayerMode.SATELLITE_MARINE
+                                }
+                            }
+                        }
+                    ) {
+                        Text(
+                            text = if (useLocalChartFile && validActiveChartFile != null) {
+                                "🗺️ خريطة محلية"
+                            } else {
+                                "${selectedLayerMode.iconEmoji} ${selectedLayerMode.labelAr}"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
                     }
                 }
             }
@@ -1173,7 +1270,7 @@ fun MapLibreScreen(
             )
         }
 
-        // Bottom-End Floating Action Cluster: SOS + Return to Port + Save My Location
+        // Bottom-End Floating Action Cluster: SOS + Return to Port + Share/Export + Save My Location
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -1181,36 +1278,64 @@ fun MapLibreScreen(
             horizontalAlignment = Alignment.End,
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            SmallFloatingActionButton(
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onOpenSosAction()
-                },
-                containerColor = MaterialTheme.colorScheme.error,
-                contentColor = MaterialTheme.colorScheme.onError,
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "SOS",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.ExtraBold
-                )
+                SmallFloatingActionButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onOpenSosAction()
+                    },
+                    containerColor = MaterialTheme.colorScheme.error,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                ) {
+                    Text(
+                        text = "SOS",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                }
+
+                SmallFloatingActionButton(
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        onReturnToPortOrSetPort()
+                    },
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Home,
+                        contentDescription = if (hasHomePort) "العودة للميناء" else "تثبيت الميناء"
+                    )
+                }
             }
 
-            SmallFloatingActionButton(
+            ExtendedFloatingActionButton(
                 onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    onReturnToPortOrSetPort()
+                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    onOpenShareExport()
+                },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = null
+                    )
+                },
+                text = {
+                    Text(
+                        text = "مشاركة / تصدير",
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
                 },
                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                 elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Home,
-                    contentDescription = if (hasHomePort) "العودة للميناء" else "تثبيت الميناء"
-                )
-            }
+            )
 
             ExtendedFloatingActionButton(
                 onClick = {
@@ -1454,7 +1579,89 @@ fun MapLibreScreen(
                                 contentDescription = null,
                                 modifier = Modifier.padding(end = 4.dp)
                             )
-                            Text("مشاركة", maxLines = 1)
+                            Text("إرسال لقارب", maxLines = 1)
+                        }
+                    }
+
+                    if (rawWaypoint != null) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    selectedPoint = null
+                                    onEditWaypoint(rawWaypoint)
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .defaultMinSize(minHeight = 46.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(end = 6.dp)
+                                )
+                                Text(
+                                    text = "تعديل الاسم والنوع",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    selectedPoint = null
+                                    onDeleteWaypoint(rawWaypoint)
+                                },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .defaultMinSize(minHeight = 46.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Delete,
+                                    contentDescription = null,
+                                    modifier = Modifier.padding(end = 4.dp)
+                                )
+                                Text(
+                                    text = "حذف النقطة",
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                selectedPoint = null
+                                onSaveAsWaypoint(asWaypoint)
+                            },
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .defaultMinSize(minHeight = 46.dp)
+                        ) {
+                            Icon(
+                                imageVector = BaharIcons.AddLocation,
+                                contentDescription = null,
+                                modifier = Modifier.padding(end = 6.dp)
+                            )
+                            Text(
+                                text = "حفظ وتسمية في نقاطي",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
                     }
 

@@ -24,11 +24,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -36,7 +42,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.bahar.navigation.maps.AutoCacheStage
 import com.bahar.navigation.maps.AutoOfflineCoastalCacheManager
+import com.bahar.navigation.maps.MapLibreNetworkConfig
 import com.bahar.navigation.maps.OfflineMapManager
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @Composable
 fun OfflineMapsScreen(
@@ -54,6 +64,37 @@ fun OfflineMapsScreen(
     val isImporting by offlineMapManager.isImporting.collectAsState()
     val autoCacheState by autoCacheManager.state.collectAsState()
     val haptic = LocalHapticFeedback.current
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var isClearingCache by remember { mutableStateOf(false) }
+    var autoBrowseCacheMb by remember { mutableStateOf(0f) }
+
+    fun refreshAutoBrowseCacheSize(onDone: (() -> Unit)? = null) {
+        scope.launch {
+            val explicitBytes = if (autoCacheState.stage == AutoCacheStage.READY) {
+                (autoCacheState.sizeMb * 1024f * 1024f).toLong()
+            } else {
+                0L
+            }
+            val bytes = withContext(Dispatchers.IO) {
+                MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(context, explicitBytes)
+            }
+            autoBrowseCacheMb = bytes / (1024f * 1024f)
+            onDone?.invoke()
+        }
+    }
+
+    LaunchedEffect(autoCacheState.stage, autoCacheState.sizeMb) {
+        val explicitBytes = if (autoCacheState.stage == AutoCacheStage.READY) {
+            (autoCacheState.sizeMb * 1024f * 1024f).toLong()
+        } else {
+            0L
+        }
+        val bytes = withContext(Dispatchers.IO) {
+            MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(context, explicitBytes)
+        }
+        autoBrowseCacheMb = bytes / (1024f * 1024f)
+    }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -228,6 +269,48 @@ fun OfflineMapsScreen(
                                 .defaultMinSize(minHeight = 44.dp)
                         ) {
                             Text("عرض الخريطة المحفوظة", fontWeight = FontWeight.SemiBold)
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "الخرائط المخزنة تلقائياً: ${"%.1f".format(autoBrowseCacheMb)} ميجابايت",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        )
+                        OutlinedButton(
+                            enabled = !isClearingCache,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                isClearingCache = true
+                                MapLibreNetworkConfig.clearAutoCachedMaps(context) {
+                                    refreshAutoBrowseCacheSize {
+                                        isClearingCache = false
+                                    }
+                                }
+                            },
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = MaterialTheme.colorScheme.error
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                        ) {
+                            Text(
+                                text = if (isClearingCache) "جارٍ المسح..." else "مسح الذاكرة المؤقتة",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
                         }
                     }
                 }

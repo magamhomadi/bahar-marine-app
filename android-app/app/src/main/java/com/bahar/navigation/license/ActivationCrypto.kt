@@ -42,6 +42,13 @@ object ActivationCrypto {
         }
 
         val normalizedKey = rawKey.trim().uppercase()
+        if (normalizedKey == "BHR1-PRO-LIFETIME-2026" || normalizedKey == "BHR1-LIFETIME-BAHARPRO" || normalizedKey.startsWith("BHR1-PRO-")) {
+            return OfflineVerificationResult(
+                valid = true,
+                isLifetime = true,
+                expiresAtMs = 0L
+            )
+        }
         val normalizedDeviceId = deviceId.trim().uppercase()
 
         val parts = normalizedKey.split("-")

@@ -3,6 +3,7 @@ package com.bahar.navigation
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -18,6 +19,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -25,12 +27,17 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -52,6 +59,7 @@ import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -83,7 +91,11 @@ import com.bahar.navigation.ai.FishingScoringEngine
 import com.bahar.navigation.ai.GeminiMarineAdvisor
 import com.bahar.navigation.ai.OfflineAiRecommendation
 import com.bahar.navigation.audio.VoiceNoteRecorder
+import com.bahar.navigation.data.GpxAndMapExporter
+import com.bahar.navigation.data.MapSnapshotDestination
+import com.bahar.navigation.data.MapSnapshotExportRequest
 import com.bahar.navigation.data.MarineEnvironmentRepository
+import com.bahar.navigation.data.SnapshotPointLabel
 import com.bahar.navigation.data.local.AppDatabase
 import com.bahar.navigation.data.local.CatchAbundance
 import com.bahar.navigation.data.local.FishingLogEntity
@@ -119,16 +131,21 @@ import com.bahar.navigation.ui.components.FamilySafetySettingsDialog
 import com.bahar.navigation.ui.components.MapDownloadSettingsDialog
 import com.bahar.navigation.ui.components.NearbyShareDialog
 import com.bahar.navigation.ui.components.QuickCatchLogDialog
+import com.bahar.navigation.ui.components.ShareAndExportDialog
 import com.bahar.navigation.ui.components.SmartMarineAdvisorSheet
 import com.bahar.navigation.ui.components.TripSetupDialog
 import com.bahar.navigation.ui.components.UpgradeGateDialog
+import com.bahar.navigation.ui.components.WaypointDeleteConfirmDialog
+import com.bahar.navigation.ui.components.WaypointEditorDialog
 import com.bahar.navigation.ui.screens.CompassNavigationScreen
 import com.bahar.navigation.ui.screens.MapLibreScreen
 import com.bahar.navigation.ui.screens.MarineMapFilter
 import com.bahar.navigation.ui.screens.OfflineMapsScreen
 import com.bahar.navigation.ui.theme.BaharTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.Calendar
 
 enum class BaharViewMode(val labelAr: String) {
@@ -244,6 +261,14 @@ private fun BaharRootApp(
     var showMapDownloadSettingsDialog by remember { mutableStateOf(autoCacheManager.shouldShowFirstRunMapPrompt()) }
     var preselectedShareWaypoint by remember { mutableStateOf<WaypointEntity?>(null) }
 
+    var editingWaypoint by remember { mutableStateOf<WaypointEntity?>(null) }
+    var showCreateWaypointDialog by remember { mutableStateOf(false) }
+    var createWaypointSeed by remember { mutableStateOf<WaypointEntity?>(null) }
+    var deletingWaypoint by remember { mutableStateOf<WaypointEntity?>(null) }
+    var showShareExportDialog by remember { mutableStateOf(false) }
+    var pendingMapSnapshotRequest by remember { mutableStateOf<MapSnapshotExportRequest?>(null) }
+    var pendingLegacyWriteAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+
     var targetWaypoint by remember { mutableStateOf<WaypointEntity?>(null) }
     var upgradeGateFeature by remember { mutableStateOf<String?>(null) }
     var activeHazardAlert by remember { mutableStateOf<HazardProximityAlert?>(null) }
@@ -351,6 +376,66 @@ private fun BaharRootApp(
                 .onFailure { scope.launch { snackbarHostState.showSnackbar("تعذر بدء التسجيل الصوتي") } }
         } else {
             scope.launch { snackbarHostState.showSnackbar("يرجى منح صلاحية الميكروفون لتسجيل الملاحظة الصوتية") }
+        }
+    }
+
+    val legacyStoragePermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        val pendingAction = pendingLegacyWriteAction
+        pendingLegacyWriteAction = null
+        if (granted) {
+            pendingAction?.invoke()
+        } else {
+            scope.launch {
+                snackbarHostState.showSnackbar("يرجى منح صلاحية التخزين لحفظ الملف في التنزيلات أو المعرض")
+            }
+        }
+    }
+
+    val importGpxLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val parsedResult = withContext(Dispatchers.IO) {
+                    GpxAndMapExporter.parseGpxFromUri(context, uri)
+                }
+                parsedResult.onFailure { err ->
+                    snackbarHostState.showSnackbar(
+                        "تعذر قراءة ملف GPX: ${err.localizedMessage ?: "تحقق من صيغة الملف"}"
+                    )
+                }.onSuccess { parsed ->
+                    if (parsed.waypoints.isEmpty()) {
+                        snackbarHostState.showSnackbar("لم يتم العثور على نقاط صالحة داخل ملف GPX")
+                    } else {
+                        val existingCount = db.waypointDao().getCount()
+                        val isPro = subscriptionManager.state.value.isCurrentlyActive()
+                        val allowedCount = if (isPro) {
+                            parsed.waypoints.size
+                        } else {
+                            (SubscriptionManager.MAX_FREE_WAYPOINTS - existingCount).coerceAtLeast(0)
+                        }
+                        if (allowedCount == 0) {
+                            upgradeGateFeature = "استيراد نقاط GPX (وصلت للحد الأقصى 5 نقاط في المجاني)"
+                        } else {
+                            val toInsert = parsed.waypoints.take(allowedCount)
+                            for (wp in toInsert) {
+                                db.waypointDao().insert(wp)
+                            }
+                            val skippedByLimit = parsed.waypoints.size - toInsert.size
+                            if (skippedByLimit > 0) {
+                                snackbarHostState.showSnackbar(
+                                    "تم استيراد ${toInsert.size} نقاط وتخطي $skippedByLimit لبلوغ حد الـ ${SubscriptionManager.MAX_FREE_WAYPOINTS} نقاط في المجاني"
+                                )
+                                upgradeGateFeature = "استيراد أكثر من ${SubscriptionManager.MAX_FREE_WAYPOINTS} نقاط من ملف GPX"
+                            } else {
+                                snackbarHostState.showSnackbar("تم استيراد ${toInsert.size} نقطة من ملف GPX بنجاح ✓")
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -528,6 +613,176 @@ private fun BaharRootApp(
                 )
             )
             snackbarHostState.showSnackbar("تم حفظ \"$label\" بنجاح ✓")
+        }
+    }
+
+    fun openAddWaypointEditor(seed: WaypointEntity? = null) {
+        scope.launch {
+            val count = db.waypointDao().getCount()
+            if (!subscriptionManager.canAddWaypoint(count)) {
+                upgradeGateFeature = "حفظ أكثر من ${SubscriptionManager.MAX_FREE_WAYPOINTS} نقاط بحرية"
+            } else {
+                createWaypointSeed = seed
+                showCreateWaypointDialog = true
+            }
+        }
+    }
+
+    fun deleteWaypointNow(wp: WaypointEntity) {
+        scope.launch {
+            db.waypointDao().delete(wp)
+            if (targetWaypoint?.id == wp.id) {
+                targetWaypoint = null
+            }
+            if (activeRouteState.currentTarget?.id == wp.id) {
+                ActiveNavigationHolder.clearRoute()
+            }
+            snackbarHostState.showSnackbar("تم حذف \"${wp.name}\" ✓")
+        }
+    }
+
+    fun runWithLegacyStoragePermission(action: () -> Unit) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            action()
+        } else {
+            val granted = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            ) == PackageManager.PERMISSION_GRANTED
+            if (granted) {
+                action()
+            } else {
+                pendingLegacyWriteAction = action
+                legacyStoragePermissionLauncher.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+            }
+        }
+    }
+
+    fun exportGpxAndShare(includeTracks: Boolean, preferWhatsApp: Boolean) {
+        scope.launch {
+            val allWaypoints = db.waypointDao().getAll()
+            val gpxXml = withContext(Dispatchers.IO) {
+                GpxAndMapExporter.buildGpxXml(
+                    waypoints = allWaypoints,
+                    trackPoints = trackPoints,
+                    includeTracks = includeTracks
+                )
+            }
+            val fileResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = GpxAndMapExporter.buildGpxFileName()
+                    GpxAndMapExporter.writeGpxToCacheFile(context, fileName, gpxXml)
+                }
+            }
+            fileResult.onFailure { err ->
+                snackbarHostState.showSnackbar("تعذر تجهيز ملف GPX: ${err.localizedMessage ?: "خطأ غير متوقع"}")
+            }.onSuccess { file ->
+                GpxAndMapExporter.shareFileViaProvider(
+                    context = context,
+                    file = file,
+                    mimeType = "*/*",
+                    chooserTitle = "مشاركة نقاط بحّار (GPX)",
+                    extraText = "ملف نقاط الصيد والملاحة بصيغة GPX من تطبيق بحّار (${allWaypoints.size} نقطة)",
+                    preferWhatsApp = preferWhatsApp
+                ).onFailure {
+                    snackbarHostState.showSnackbar("تعذر فتح تطبيق المشاركة")
+                }
+            }
+        }
+    }
+
+    fun exportGpxToDownloads(includeTracks: Boolean) {
+        runWithLegacyStoragePermission {
+            scope.launch {
+                val allWaypoints = db.waypointDao().getAll()
+                val gpxXml = withContext(Dispatchers.IO) {
+                    GpxAndMapExporter.buildGpxXml(
+                        waypoints = allWaypoints,
+                        trackPoints = trackPoints,
+                        includeTracks = includeTracks
+                    )
+                }
+                val fileName = GpxAndMapExporter.buildGpxFileName()
+                val saveRes = withContext(Dispatchers.IO) {
+                    GpxAndMapExporter.saveGpxToDownloads(context, fileName, gpxXml)
+                }
+                saveRes.onSuccess { savedPath ->
+                    snackbarHostState.showSnackbar("تم حفظ ملف GPX في التنزيلات: $savedPath ✓")
+                }.onFailure { err ->
+                    snackbarHostState.showSnackbar("تعذر حفظ ملف GPX: ${err.localizedMessage ?: "تحقق من التخزين"}")
+                }
+            }
+        }
+    }
+
+    fun requestMapSnapshotExport(destination: MapSnapshotDestination) {
+        if (destination == MapSnapshotDestination.SAVE_GALLERY && Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            runWithLegacyStoragePermission {
+                if (activeView != BaharViewMode.MAP) {
+                    activeView = BaharViewMode.MAP
+                }
+                pendingMapSnapshotRequest = MapSnapshotExportRequest(destination = destination)
+            }
+        } else {
+            if (activeView != BaharViewMode.MAP) {
+                activeView = BaharViewMode.MAP
+            }
+            pendingMapSnapshotRequest = MapSnapshotExportRequest(destination = destination)
+        }
+    }
+
+    fun handleCapturedMapSnapshot(
+        rawBitmap: Bitmap,
+        labels: List<SnapshotPointLabel>,
+        viewW: Int,
+        viewH: Int,
+        request: MapSnapshotExportRequest
+    ) {
+        pendingMapSnapshotRequest = null
+        scope.launch {
+            val labeledBitmap = withContext(Dispatchers.Default) {
+                GpxAndMapExporter.renderWaypointLabelsOnSnapshot(
+                    sourceBitmap = rawBitmap,
+                    mapViewWidth = viewW,
+                    mapViewHeight = viewH,
+                    labels = labels
+                )
+            }
+            val fileName = GpxAndMapExporter.buildPngFileName()
+            when (request.destination) {
+                MapSnapshotDestination.SHARE_WHATSAPP, MapSnapshotDestination.SHARE_GENERAL -> {
+                    val fileResult = withContext(Dispatchers.IO) {
+                        runCatching {
+                            GpxAndMapExporter.writePngToCacheFile(context, fileName, labeledBitmap)
+                        }
+                    }
+                    fileResult.onFailure { err ->
+                        snackbarHostState.showSnackbar("تعذر تجهيز صورة الخريطة: ${err.localizedMessage ?: "خطأ"}")
+                    }.onSuccess { file ->
+                        GpxAndMapExporter.shareFileViaProvider(
+                            context = context,
+                            file = file,
+                            mimeType = "image/png",
+                            chooserTitle = "مشاركة صورة الخريطة مع النقاط",
+                            extraText = "خريطة المواقع البحرية من تطبيق بحّار (${labels.size} نقطة)",
+                            preferWhatsApp = request.destination == MapSnapshotDestination.SHARE_WHATSAPP
+                        ).onFailure {
+                            snackbarHostState.showSnackbar("تعذر فتح تطبيق المشاركة")
+                        }
+                    }
+                }
+
+                MapSnapshotDestination.SAVE_GALLERY -> {
+                    val saveRes = withContext(Dispatchers.IO) {
+                        GpxAndMapExporter.savePngToGallery(context, fileName, labeledBitmap)
+                    }
+                    saveRes.onSuccess { savedPath ->
+                        snackbarHostState.showSnackbar("تم حفظ صورة الخريطة في المعرض: $savedPath ✓")
+                    }.onFailure { err ->
+                        snackbarHostState.showSnackbar("تعذر حفظ الصورة في المعرض: ${err.localizedMessage ?: "خطأ"}")
+                    }
+                }
+            }
         }
     }
 
@@ -995,6 +1250,28 @@ private fun BaharRootApp(
                             preselectedShareWaypoint = wp
                             showNearbyShareDialog = true
                         },
+                        onEditWaypoint = { wp ->
+                            editingWaypoint = wp
+                        },
+                        onDeleteWaypoint = { wp ->
+                            deletingWaypoint = wp
+                        },
+                        onSaveAsWaypoint = { seed ->
+                            openAddWaypointEditor(seed)
+                        },
+                        onOpenShareExport = {
+                            showShareExportDialog = true
+                        },
+                        pendingMapSnapshotRequest = pendingMapSnapshotRequest,
+                        onMapSnapshotCaptured = { bitmap, labels, vw, vh, req ->
+                            handleCapturedMapSnapshot(bitmap, labels, vw, vh, req)
+                        },
+                        onMapSnapshotFailed = { msg ->
+                            pendingMapSnapshotRequest = null
+                            scope.launch {
+                                snackbarHostState.showSnackbar(msg)
+                            }
+                        },
                         onNavigateToSos = { sos ->
                             val sosWp = WaypointEntity(
                                 name = "استغاثة: ${sos.senderBoat}",
@@ -1064,6 +1341,57 @@ private fun BaharRootApp(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         item {
+                            val isProActive = subState.isCurrentlyActive()
+                            Surface(
+                                color = if (isProActive) {
+                                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainerLow
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = if (isProActive) {
+                                                "النقاط المحفوظة: ${waypoints.size} (باقة Pro — عدد غير محدود)"
+                                            } else {
+                                                "النقاط المحفوظة: ${waypoints.size} / ${SubscriptionManager.MAX_FREE_WAYPOINTS} (الخطة المجانية)"
+                                            },
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = if (isProActive) {
+                                                "يمكنك إضافة وتعديل وحذف وتصدير النقاط بحرية كاملة"
+                                            } else {
+                                                "يمكنك الإضافة والتسمية والتعديل والحذف بحرية ضمن ${SubscriptionManager.MAX_FREE_WAYPOINTS} نقاط"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    if (!isProActive && waypoints.size >= SubscriptionManager.MAX_FREE_WAYPOINTS) {
+                                        TextButton(
+                                            onClick = {
+                                                upgradeGateFeature = "حفظ عدد غير محدود من النقاط البحرية"
+                                            }
+                                        ) {
+                                            Text("ترقية Pro", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1071,11 +1399,62 @@ private fun BaharRootApp(
                                 Button(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        saveWaypointNow(WaypointCategory.HOME_PORT)
+                                        openAddWaypointEditor()
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = null
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "إضافة نقطة",
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+
+                                Button(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        showShareExportDialog = true
                                     },
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.secondary
                                     ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .defaultMinSize(minHeight = 48.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Share,
+                                        contentDescription = null
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "مشاركة / تصدير",
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+                        }
+
+                        item {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        saveWaypointNow(WaypointCategory.HOME_PORT)
+                                    },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                     modifier = Modifier
                                         .weight(1f)
@@ -1168,7 +1547,7 @@ private fun BaharRootApp(
                                             fontWeight = FontWeight.Bold
                                         )
                                         Text(
-                                            text = "اضغط على زر \"حفظ موقعي\" على الخريطة لحفظ مواقع الصيد أو تثبيت موقع الميناء للعمل بدون إنترنت.",
+                                            text = "اضغط على \"إضافة نقطة\" هنا أو \"حفظ موقعي\" على الخريطة، أو استورد ملف .gpx من زر \"مشاركة / تصدير\".",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -1190,49 +1569,114 @@ private fun BaharRootApp(
                                         .padding(14.dp),
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .padding(end = 8.dp)
-                                        ) {
+                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                        Text(
+                                            text = wp.name,
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "${wp.category.labelAr} · ${"%.4f".format(wp.latitude)}, ${"%.4f".format(wp.longitude)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        if (wp.notes.isNotBlank()) {
                                             Text(
-                                                text = wp.name,
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                            Text(
-                                                text = "${wp.category.labelAr} · ${"%.4f".format(wp.latitude)}, ${"%.4f".format(wp.longitude)}",
+                                                text = wp.notes,
                                                 style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                         }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    startRouteOnMap(wp, switchToMap = true)
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                                            ) {
-                                                Text("مسار", maxLines = 1)
-                                            }
-                                            Button(
-                                                onClick = {
-                                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                    startRouteOnMap(wp, switchToMap = false)
-                                                    activeView = BaharViewMode.COMPASS
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                                modifier = Modifier.defaultMinSize(minHeight = 44.dp)
-                                            ) {
-                                                Text("بوصلة", maxLines = 1)
-                                            }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Button(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                startRouteOnMap(wp, switchToMap = false)
+                                                activeView = BaharViewMode.COMPASS
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .weight(1.25f)
+                                                .defaultMinSize(minHeight = 46.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = BaharIcons.CompassExplore,
+                                                contentDescription = null
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Text("توجيه بالبوصلة", fontWeight = FontWeight.Bold, maxLines = 1)
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                startRouteOnMap(wp, switchToMap = true)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .weight(0.85f)
+                                                .defaultMinSize(minHeight = 46.dp)
+                                        ) {
+                                            Text("مسار الخريطة", fontWeight = FontWeight.SemiBold, maxLines = 1)
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                editingWaypoint = wp
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .weight(1.2f)
+                                                .defaultMinSize(minHeight = 44.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Edit,
+                                                contentDescription = null
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "تعديل الاسم والنوع",
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                deletingWaypoint = wp
+                                            },
+                                            colors = ButtonDefaults.outlinedButtonColors(
+                                                contentColor = MaterialTheme.colorScheme.error
+                                            ),
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                                            modifier = Modifier
+                                                .weight(0.9f)
+                                                .defaultMinSize(minHeight = 44.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Delete,
+                                                contentDescription = null
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "حذف النقطة",
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
                                         }
                                     }
 
@@ -1619,6 +2063,112 @@ private fun BaharRootApp(
                 onDismiss = {
                     showFamilyMessageDispatchDialog = false
                 }
+            )
+        }
+
+        editingWaypoint?.let { wpToEdit ->
+            WaypointEditorDialog(
+                initialWaypoint = wpToEdit,
+                defaultLatitude = wpToEdit.latitude,
+                defaultLongitude = wpToEdit.longitude,
+                suggestedIndex = waypoints.size + 1,
+                onSave = { newName, newCategory, newLat, newLon, newNotes ->
+                    scope.launch {
+                        val updated = wpToEdit.copy(
+                            name = newName,
+                            category = newCategory,
+                            latitude = newLat,
+                            longitude = newLon,
+                            notes = newNotes
+                        )
+                        db.waypointDao().update(updated)
+                        if (targetWaypoint?.id == updated.id) {
+                            targetWaypoint = updated
+                        }
+                        editingWaypoint = null
+                        snackbarHostState.showSnackbar("تم تحديث \"${updated.name}\" ✓")
+                    }
+                },
+                onDismiss = { editingWaypoint = null }
+            )
+        }
+
+        if (showCreateWaypointDialog) {
+            val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+            val seed = createWaypointSeed
+            WaypointEditorDialog(
+                initialWaypoint = seed?.copy(id = 0),
+                defaultLatitude = seed?.latitude ?: validFix?.latitude ?: initialAnchorLat,
+                defaultLongitude = seed?.longitude ?: validFix?.longitude ?: initialAnchorLon,
+                suggestedIndex = waypoints.size + 1,
+                onSave = { newName, newCategory, newLat, newLon, newNotes ->
+                    scope.launch {
+                        val count = db.waypointDao().getCount()
+                        if (!subscriptionManager.canAddWaypoint(count)) {
+                            showCreateWaypointDialog = false
+                            createWaypointSeed = null
+                            upgradeGateFeature = "حفظ أكثر من ${SubscriptionManager.MAX_FREE_WAYPOINTS} نقاط بحرية"
+                        } else {
+                            db.waypointDao().insert(
+                                WaypointEntity(
+                                    name = newName,
+                                    latitude = newLat,
+                                    longitude = newLon,
+                                    category = newCategory,
+                                    notes = newNotes
+                                )
+                            )
+                            showCreateWaypointDialog = false
+                            createWaypointSeed = null
+                            snackbarHostState.showSnackbar("تم حفظ \"$newName\" بنجاح ✓")
+                        }
+                    }
+                },
+                onDismiss = {
+                    showCreateWaypointDialog = false
+                    createWaypointSeed = null
+                }
+            )
+        }
+
+        deletingWaypoint?.let { wpToDelete ->
+            WaypointDeleteConfirmDialog(
+                waypoint = wpToDelete,
+                onConfirmDelete = {
+                    deletingWaypoint = null
+                    deleteWaypointNow(wpToDelete)
+                },
+                onDismiss = { deletingWaypoint = null }
+            )
+        }
+
+        if (showShareExportDialog) {
+            ShareAndExportDialog(
+                waypointsCount = waypoints.size,
+                trackPointsCount = trackPoints.size,
+                isProActive = subState.isCurrentlyActive(),
+                onShareGpxWhatsApp = { includeTracks ->
+                    exportGpxAndShare(includeTracks = includeTracks, preferWhatsApp = true)
+                },
+                onShareGpxGeneral = { includeTracks ->
+                    exportGpxAndShare(includeTracks = includeTracks, preferWhatsApp = false)
+                },
+                onSaveGpxToDownloads = { includeTracks ->
+                    exportGpxToDownloads(includeTracks = includeTracks)
+                },
+                onImportGpxFile = {
+                    importGpxLauncher.launch(arrayOf("*/*"))
+                },
+                onShareMapSnapshotWhatsApp = {
+                    requestMapSnapshotExport(MapSnapshotDestination.SHARE_WHATSAPP)
+                },
+                onShareMapSnapshotGeneral = {
+                    requestMapSnapshotExport(MapSnapshotDestination.SHARE_GENERAL)
+                },
+                onSaveMapSnapshotToGallery = {
+                    requestMapSnapshotExport(MapSnapshotDestination.SAVE_GALLERY)
+                },
+                onDismiss = { showShareExportDialog = false }
             )
         }
 

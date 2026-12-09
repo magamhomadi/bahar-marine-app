@@ -469,4 +469,100 @@ object BaharIcons {
             }
         }.build()
     }
+
+    val MapSnapshot: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharMapSnapshot",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 15.2f)
+                curveTo(13.77f, 15.2f, 15.2f, 13.77f, 15.2f, 12f)
+                curveTo(15.2f, 10.23f, 13.77f, 8.8f, 12f, 8.8f)
+                curveTo(10.23f, 8.8f, 8.8f, 10.23f, 8.8f, 12f)
+                curveTo(8.8f, 13.77f, 10.23f, 15.2f, 12f, 15.2f)
+                close()
+                moveTo(9f, 2f)
+                lineTo(7.17f, 4f)
+                horizontalLineTo(4f)
+                curveTo(2.9f, 4f, 2f, 4.9f, 2f, 6f)
+                verticalLineTo(18f)
+                curveTo(2f, 19.1f, 2.9f, 20f, 4f, 20f)
+                horizontalLineTo(20f)
+                curveTo(21.1f, 20f, 22f, 19.1f, 22f, 18f)
+                verticalLineTo(6f)
+                curveTo(22f, 4.9f, 21.1f, 4f, 20f, 4f)
+                horizontalLineTo(16.83f)
+                lineTo(15f, 2f)
+                horizontalLineTo(9f)
+                close()
+                moveTo(12f, 17f)
+                curveTo(9.24f, 17f, 7f, 14.76f, 7f, 12f)
+                curveTo(7f, 9.24f, 9.24f, 7f, 12f, 7f)
+                curveTo(14.76f, 7f, 17f, 9.24f, 17f, 12f)
+                curveTo(17f, 14.76f, 14.76f, 17f, 12f, 17f)
+                close()
+            }
+        }.build()
+    }
+
+    val FileDownload: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharFileDownload",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(19f, 9f)
+                horizontalLineTo(15f)
+                verticalLineTo(3f)
+                horizontalLineTo(9f)
+                verticalLineTo(9f)
+                horizontalLineTo(5f)
+                lineTo(12f, 16f)
+                lineTo(19f, 9f)
+                close()
+                moveTo(5f, 18f)
+                verticalLineTo(20f)
+                horizontalLineTo(19f)
+                verticalLineTo(18f)
+                horizontalLineTo(5f)
+                close()
+            }
+        }.build()
+    }
+
+    val FileUpload: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharFileUpload",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(9f, 16f)
+                horizontalLineTo(15f)
+                verticalLineTo(10f)
+                horizontalLineTo(19f)
+                lineTo(12f, 3f)
+                lineTo(5f, 10f)
+                horizontalLineTo(9f)
+                verticalLineTo(16f)
+                close()
+                moveTo(5f, 18f)
+                verticalLineTo(20f)
+                horizontalLineTo(19f)
+                verticalLineTo(18f)
+                horizontalLineTo(5f)
+                close()
+            }
+        }.build()
+    }
 }
+

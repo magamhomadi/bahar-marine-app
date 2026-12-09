@@ -501,3 +501,89 @@ object LocalMapStyles {
         }.toString()
     }
 }
+
+enum class MarineMapLayerMode(
+    val labelAr: String,
+    val iconEmoji: String,
+    val baseTileUrl: String,
+    val maxZoom: Int
+) {
+    SATELLITE_MARINE(
+        "قمر صناعي بحري",
+        "🛰️",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+        18
+    ),
+    OCEAN_BATHYMETRY(
+        "أعماق البحار",
+        "🌊",
+        "https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}",
+        16
+    ),
+    COAST_OSM(
+        "السواحل والمدن",
+        "🗺️",
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+        19
+    )
+}
+
+fun buildMarineLayerStyleJson(mode: MarineMapLayerMode, isNightAmoled: Boolean): String {
+    val bgColor = if (isNightAmoled) "#041224" else "#CFE8F7"
+    val baseBrightness = if (isNightAmoled && mode == MarineMapLayerMode.COAST_OSM) {
+        """
+        "paint": {
+          "raster-brightness-max": 0.58,
+          "raster-contrast": 0.12,
+          "raster-saturation": -0.25
+        }
+        """.trimIndent()
+    } else {
+        """
+        "paint": {
+          "raster-opacity": 1.0
+        }
+        """.trimIndent()
+    }
+
+    return """
+        {
+          "version": 8,
+          "name": "BaharMarineLayerStyle",
+          "sources": {
+            "marine_base_raster": {
+              "type": "raster",
+              "tiles": ["${mode.baseTileUrl}"],
+              "tileSize": 256,
+              "maxzoom": ${mode.maxZoom}
+            },
+            "openseamap_seamarks": {
+              "type": "raster",
+              "tiles": ["https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"],
+              "tileSize": 256,
+              "maxzoom": 18
+            }
+          },
+          "layers": [
+            {
+              "id": "bg",
+              "type": "background",
+              "paint": { "background-color": "$bgColor" }
+            },
+            {
+              "id": "marine_base_layer",
+              "type": "raster",
+              "source": "marine_base_raster",
+              $baseBrightness
+            },
+            {
+              "id": "openseamap_layer",
+              "type": "raster",
+              "source": "openseamap_seamarks",
+              "paint": { "raster-opacity": 0.95 }
+            }
+          ]
+        }
+    """.trimIndent()
+}
+

@@ -16,14 +16,23 @@ interface WaypointDao {
     @Query("SELECT * FROM waypoints WHERE category = :category ORDER BY createdAtEpochMs DESC LIMIT 1")
     suspend fun getLatestByCategory(category: WaypointCategory): WaypointEntity?
 
+    @Query("SELECT * FROM waypoints ORDER BY createdAtEpochMs DESC")
+    suspend fun getAll(): List<WaypointEntity>
+
     @Query("SELECT COUNT(*) FROM waypoints")
     suspend fun getCount(): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(waypoint: WaypointEntity): Long
 
+    @Update
+    suspend fun update(waypoint: WaypointEntity)
+
     @Delete
     suspend fun delete(waypoint: WaypointEntity)
+
+    @Query("DELETE FROM waypoints WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }
 
 @Dao
