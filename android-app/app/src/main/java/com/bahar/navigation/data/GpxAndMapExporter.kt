@@ -17,14 +17,19 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.bahar.navigation.data.local.TrackEntity
 import com.bahar.navigation.data.local.TrackPointEntity
 import com.bahar.navigation.data.local.WaypointCategory
 import com.bahar.navigation.data.local.WaypointEntity
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.io.InputStreamReader
+import java.io.OutputStreamWriter
+import java.nio.charset.StandardCharsets
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -67,12 +72,73 @@ object GpxAndMapExporter {
 
     fun buildGpxFileName(): String = "bahar_waypoints_${fileStamp()}.gpx"
 
+    fun buildTripGpxFileName(): String = "bahar_trip_${fileStamp()}.gpx"
+
     fun buildPngFileName(): String = "bahar_map_${fileStamp()}.png"
+
+    fun buildSingleTripGpxXml(
+        tripTitle: String,
+        timestampMs: Long,
+        latitude: Double,
+        longitude: Double,
+        description: String,
+        trackPoints: List<TrackPointEntity>
+    ): String {
+        val iso = utcIsoFormat()
+        val nowIso = iso.format(Date(timestampMs))
+        val sb = StringBuilder(2048)
+
+        sb.append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+        sb.append(
+            "<gpx version=\"1.1\" creator=\"Bahar Marine Navigation\" " +
+                "xmlns=\"http://www.topografix.com/GPX/1/1\" " +
+                "xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" " +
+                "xsi:schemaLocation=\"http://www.topografix.com/GPX/1/1 http://www.topografix.com/GPX/1/1/gpx.xsd\">\n"
+        )
+        sb.append("  <metadata>\n")
+        sb.append("    <name>").append(escapeXml(tripTitle)).append("</name>\n")
+        sb.append("    <desc>").append(escapeXml(description)).append("</desc>\n")
+        sb.append("    <time>").append(nowIso).append("</time>\n")
+        sb.append("  </metadata>\n")
+
+        if (latitude != 0.0 || longitude != 0.0) {
+            val latStr = String.format(Locale.US, "%.6f", latitude)
+            val lonStr = String.format(Locale.US, "%.6f", longitude)
+            sb.append("  <wpt lat=\"").append(latStr).append("\" lon=\"").append(lonStr).append("\">\n")
+            sb.append("    <time>").append(nowIso).append("</time>\n")
+            sb.append("    <name>").append(escapeXml(tripTitle)).append("</name>\n")
+            sb.append("    <desc>").append(escapeXml(description)).append("</desc>\n")
+            sb.append("    <sym>Fishing Area</sym>\n")
+            sb.append("    <type>FISHING_SPOT</type>\n")
+            sb.append("  </wpt>\n")
+        }
+
+        if (trackPoints.size >= 2) {
+            sb.append("  <trk>\n")
+            sb.append("    <name>").append(escapeXml(tripTitle)).append("</name>\n")
+            sb.append("    <desc>").append(escapeXml(description)).append("</desc>\n")
+            sb.append("    <trkseg>\n")
+            for (pt in trackPoints) {
+                val latStr = String.format(Locale.US, "%.6f", pt.latitude)
+                val lonStr = String.format(Locale.US, "%.6f", pt.longitude)
+                val ptTime = iso.format(Date(pt.timestampMs))
+                sb.append("      <trkpt lat=\"").append(latStr).append("\" lon=\"").append(lonStr).append("\">\n")
+                sb.append("        <time>").append(ptTime).append("</time>\n")
+                sb.append("      </trkpt>\n")
+            }
+            sb.append("    </trkseg>\n")
+            sb.append("  </trk>\n")
+        }
+
+        sb.append("</gpx>\n")
+        return sb.toString()
+    }
 
     fun buildGpxXml(
         waypoints: List<WaypointEntity>,
         trackPoints: List<TrackPointEntity>,
-        includeTracks: Boolean
+        includeTracks: Boolean,
+        tracks: List<TrackEntity> = emptyList()
     ): String {
         val iso = utcIsoFormat()
         val nowIso = iso.format(Date())
@@ -112,12 +178,15 @@ object GpxAndMapExporter {
         }
 
         if (includeTracks && trackPoints.size >= 2) {
+            val tracksById = tracks.associateBy { it.id }
             val grouped = trackPoints.groupBy { it.trackId }
             var trackIndex = 1
             for ((trackId, pts) in grouped) {
                 if (pts.size >= 2) {
+                    val trackTitle = tracksById[trackId]?.title?.trim().orEmpty()
+                        .ifBlank { "مسار بحّار #$trackIndex (ID $trackId)" }
                     sb.append("  <trk>\n")
-                    sb.append("    <name>Bahar Track #").append(trackIndex).append(" (ID ").append(trackId).append(")</name>\n")
+                    sb.append("    <name>").append(escapeXml(trackTitle)).append("</name>\n")
                     sb.append("    <trkseg>\n")
                     for (pt in pts) {
                         val latStr = String.format(Locale.US, "%.6f", pt.latitude)
@@ -155,8 +224,20 @@ object GpxAndMapExporter {
                 setFeature("http://xmlpull.org/v1/docdecl", false)
             }
         }
+        val bis = BufferedInputStream(input)
+        bis.mark(4)
+        val bom = ByteArray(3)
+        val readBom = bis.read(bom)
+        if (!(readBom == 3 &&
+                bom[0] == 0xEF.toByte() &&
+                bom[1] == 0xBB.toByte() &&
+                bom[2] == 0xBF.toByte())
+        ) {
+            bis.reset()
+        }
+        val reader = InputStreamReader(bis, StandardCharsets.UTF_8)
         val parser = factory.newPullParser()
-        parser.setInput(input, "UTF-8")
+        parser.setInput(reader)
 
         val wptList = mutableListOf<WaypointEntity>()
         val rtePtList = mutableListOf<WaypointEntity>()
@@ -175,7 +256,7 @@ object GpxAndMapExporter {
         while (eventType != XmlPullParser.END_DOCUMENT) {
             when (eventType) {
                 XmlPullParser.START_TAG -> {
-                    val tagName = parser.name?.lowercase(Locale.US) ?: ""
+                    val tagName = parser.name?.lowercase(Locale.ROOT) ?: ""
                     if (tagName == "wpt" || tagName == "rtept") {
                         activeTagKind = tagName
                         currentLat = parser.getAttributeValue(null, "lat")?.trim()?.toDoubleOrNull()
@@ -192,7 +273,7 @@ object GpxAndMapExporter {
                     }
                 }
 
-                XmlPullParser.TEXT -> {
+                XmlPullParser.TEXT, XmlPullParser.CDSECT -> {
                     val tag = currentTextTag
                     if (activeTagKind != null && tag != null) {
                         val chunk = parser.text ?: ""
@@ -206,7 +287,7 @@ object GpxAndMapExporter {
                 }
 
                 XmlPullParser.END_TAG -> {
-                    val tagName = parser.name?.lowercase(Locale.US) ?: ""
+                    val tagName = parser.name?.lowercase(Locale.ROOT) ?: ""
                     if (tagName == currentTextTag) {
                         currentTextTag = null
                     }
@@ -258,7 +339,10 @@ object GpxAndMapExporter {
     fun writeGpxToCacheFile(context: Context, fileName: String, gpxXml: String): File {
         val exportDir = File(context.cacheDir, "exports").apply { mkdirs() }
         val target = File(exportDir, fileName)
-        target.writeText(gpxXml, Charsets.UTF_8)
+        OutputStreamWriter(FileOutputStream(target), StandardCharsets.UTF_8).use { writer ->
+            writer.write(gpxXml)
+            writer.flush()
+        }
         return target
     }
 
@@ -328,7 +412,7 @@ object GpxAndMapExporter {
 
     fun saveGpxToDownloads(context: Context, fileName: String, gpxXml: String): Result<String> {
         return runCatching {
-            val bytes = gpxXml.toByteArray(Charsets.UTF_8)
+            val bytes = gpxXml.toByteArray(StandardCharsets.UTF_8)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val values = ContentValues().apply {
                     put(MediaStore.Downloads.DISPLAY_NAME, fileName)
@@ -542,10 +626,10 @@ object GpxAndMapExporter {
         nameText: String,
         descText: String
     ): WaypointCategory {
-        val exact = runCatching { WaypointCategory.valueOf(typeText.trim().uppercase(Locale.US)) }.getOrNull()
+        val exact = runCatching { WaypointCategory.valueOf(typeText.trim().uppercase(Locale.ROOT)) }.getOrNull()
         if (exact != null) return exact
 
-        val combined = "$typeText $symText $nameText $descText".lowercase(Locale.US)
+        val combined = "$typeText $symText $nameText $descText".lowercase(Locale.ROOT)
         return when {
             combined.contains("shoal") || combined.contains("shallow") || combined.contains("sandbar") ||
                 combined.contains("عارية") || combined.contains("عواري") || combined.contains("ضحل") ->

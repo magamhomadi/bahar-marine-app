@@ -128,7 +128,9 @@ object MapLibreNetworkConfig {
                     )
                     .addNetworkInterceptor(
                         Interceptor { chain ->
-                            val request = chain.request()
+                            val request = chain.request().newBuilder()
+                                .header("User-Agent", USER_AGENT)
+                                .build()
                             val host = request.url.host.lowercase()
                             if (host.contains("openstreetmap.org") ||
                                 host.contains("openfreemap.org") ||
@@ -159,6 +161,11 @@ object MapLibreNetworkConfig {
                 Log.e(TAG, "Failed to configure HttpRequestUtil OkHttpClient: ${err.message}", err)
             }
         }
+    }
+
+    fun getOkHttpClient(context: Context): OkHttpClient? {
+        ensureConfigured(context)
+        return sharedClient
     }
 
     fun getAutoCachedMapsSizeBytes(context: Context, explicitOfflineRegionBytes: Long = 0L): Long {

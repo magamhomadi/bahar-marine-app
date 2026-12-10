@@ -103,6 +103,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import com.bahar.navigation.ai.FishingScoringEngine
 import com.bahar.navigation.ai.GeminiMarineAdvisor
@@ -118,8 +120,10 @@ import com.bahar.navigation.data.local.CatchAbundance
 import com.bahar.navigation.data.local.FishingLogEntity
 import com.bahar.navigation.data.local.FishingMethod
 import com.bahar.navigation.data.local.SignalSpotEntity
+import com.bahar.navigation.data.local.TrackPointEntity
 import com.bahar.navigation.data.local.WaypointCategory
 import com.bahar.navigation.data.local.WaypointEntity
+import com.bahar.navigation.license.FishermanRegistrationManager
 import com.bahar.navigation.license.SubscriptionManager
 import com.bahar.navigation.location.ActiveFamilySafetyTrip
 import com.bahar.navigation.location.ActiveNavigationHolder
@@ -160,9 +164,15 @@ import com.bahar.navigation.ui.components.UpgradeGateDialog
 import com.bahar.navigation.ui.components.WaypointDeleteConfirmDialog
 import com.bahar.navigation.ui.components.WaypointEditorDialog
 import com.bahar.navigation.ui.screens.CompassNavigationScreen
+import com.bahar.navigation.ui.screens.FocusedTripHighlight
 import com.bahar.navigation.ui.screens.MapLibreScreen
 import com.bahar.navigation.ui.screens.MarineMapFilter
 import com.bahar.navigation.ui.screens.OfflineMapsScreen
+import com.bahar.navigation.ui.screens.PastTripRecord
+import com.bahar.navigation.ui.screens.PastTripsScreen
+import com.bahar.navigation.ui.screens.RegistrationGateScreen
+import com.bahar.navigation.ui.screens.TermsAndPrivacyScreen
+import com.bahar.navigation.ui.screens.buildPastTripRecords
 import com.bahar.navigation.ui.theme.BaharTheme
 import com.bahar.navigation.update.AppUpdateManager
 import com.bahar.navigation.update.AppUpdateStage
@@ -171,11 +181,13 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
+import java.util.Locale
 
 enum class BaharViewMode(val labelAr: String) {
     MAP("الخريطة"),
     COMPASS("البوصلة"),
     WAYPOINTS("نقاطي"),
+    TRIPS("رحلاتي السابقة"),
     OFFLINE_MAPS("الساحل")
 }
 
@@ -195,6 +207,7 @@ class MainActivity : ComponentActivity() {
 
         val db = AppDatabase.getInstance(this)
         val subscriptionManager = SubscriptionManager(this)
+        val registrationManager = FishermanRegistrationManager(this)
         val gpsEngine = OfflineGpsEngine(this)
         val compassEngine = MarineCompassEngine(this)
         val hazardMonitor = HazardProximityMonitor(this)
@@ -213,6 +226,7 @@ class MainActivity : ComponentActivity() {
                 BaharRootApp(
                     db = db,
                     subscriptionManager = subscriptionManager,
+                    registrationManager = registrationManager,
                     gpsEngine = gpsEngine,
                     compassEngine = compassEngine,
                     hazardMonitor = hazardMonitor,
@@ -253,6 +267,7 @@ class MainActivity : ComponentActivity() {
 private fun BaharRootApp(
     db: AppDatabase,
     subscriptionManager: SubscriptionManager,
+    registrationManager: FishermanRegistrationManager,
     gpsEngine: OfflineGpsEngine,
     compassEngine: MarineCompassEngine,
     hazardMonitor: HazardProximityMonitor,
@@ -321,6 +336,7 @@ private fun BaharRootApp(
     var showFamilyMessageDispatchDialog by remember { mutableStateOf(false) }
     var showManualCoordinateDialog by remember { mutableStateOf(false) }
     var showCoordinateFormatDialog by remember { mutableStateOf(false) }
+    var showTermsAndPrivacyDialog by remember { mutableStateOf(false) }
     var isRulerActive by remember { mutableStateOf(false) }
     var isCrosshairRouteBuilderActive by remember { mutableStateOf(false) }
     var familyDispatchTitle by remember { mutableStateOf("") }
@@ -332,10 +348,21 @@ private fun BaharRootApp(
     val coordinateFormat by CoordinateUtils.displayFormat.collectAsState()
     val tripComputerState by TripComputer.state.collectAsState()
     val subState by subscriptionManager.state.collectAsState()
+    val fishermanProfile by registrationManager.profile.collectAsState()
+    var hasEnteredAppAfterReg by remember { mutableStateOf(fishermanProfile.isRegistered) }
     val waypoints by db.waypointDao().observeAll().collectAsState(initial = emptyList())
     val marineZones by db.marineZoneDao().observeAll().collectAsState(initial = emptyList())
+    val tracks by db.trackDao().observeAllTracks().collectAsState(initial = emptyList())
     val trackPoints by db.trackDao().observeAllPoints().collectAsState(initial = emptyList())
     val fishingLogs by db.fishingLogDao().observeAll().collectAsState(initial = emptyList())
+    val pastTrips = remember(fishingLogs, tracks, trackPoints) {
+        buildPastTripRecords(
+            fishingLogs = fishingLogs,
+            tracks = tracks,
+            trackPoints = trackPoints
+        )
+    }
+    var focusedTripHighlight by remember { mutableStateOf<FocusedTripHighlight?>(null) }
     val signalSpots by db.signalSpotDao().observeAll().collectAsState(initial = emptyList())
     val weatherCache by environmentRepo.weatherCache.collectAsState()
     val activeChartName by offlineMapManager.activeChartFileName.collectAsState()
@@ -494,6 +521,27 @@ private fun BaharRootApp(
         environmentRepo.syncMarineZonesFromDashboard(db)
     }
 
+    LaunchedEffect(fishermanProfile.isRegistered, fishermanProfile.firestoreSynced) {
+        if (fishermanProfile.isRegistered && !fishermanProfile.firestoreSynced && autoCacheManager.isOnline()) {
+            registrationManager.syncPendingIfNeeded()
+        }
+    }
+
+    LaunchedEffect(currentFix?.latitude, currentFix?.longitude) {
+        if (!autoCacheManager.isOnline()) return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val cached = environmentRepo.weatherCache.value
+        val needsRefresh = cached.isFallbackEstimate ||
+            cached.hours48.isEmpty() ||
+            (now - cached.updatedAtEpochMs) > 2L * 3_600_000L
+        if (!needsRefresh) return@LaunchedEffect
+
+        val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+        val lat = validFix?.latitude ?: initialAnchorLat
+        val lon = validFix?.longitude ?: initialAnchorLon
+        environmentRepo.refreshWeatherFor48Hours(lat, lon)
+    }
+
     LaunchedEffect(Unit) {
         appUpdateManager.checkForUpdate(manualTrigger = false)
     }
@@ -511,7 +559,8 @@ private fun BaharRootApp(
         }
     }
 
-    LaunchedEffect(hasLocationPermission) {
+    LaunchedEffect(hasLocationPermission, hasEnteredAppAfterReg, fishermanProfile.termsAcceptedV1) {
+        if (!fishermanProfile.termsAcceptedV1 || !hasEnteredAppAfterReg) return@LaunchedEffect
         if (!hasLocationPermission) {
             val req = buildList {
                 add(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -709,11 +758,13 @@ private fun BaharRootApp(
     fun exportGpxAndShare(includeTracks: Boolean, preferWhatsApp: Boolean) {
         scope.launch {
             val allWaypoints = db.waypointDao().getAll()
+            val allTracks = if (includeTracks) db.trackDao().getAllTracks() else emptyList()
             val gpxXml = withContext(Dispatchers.IO) {
                 GpxAndMapExporter.buildGpxXml(
                     waypoints = allWaypoints,
                     trackPoints = trackPoints,
-                    includeTracks = includeTracks
+                    includeTracks = includeTracks,
+                    tracks = allTracks
                 )
             }
             val fileResult = withContext(Dispatchers.IO) {
@@ -743,11 +794,13 @@ private fun BaharRootApp(
         runWithLegacyStoragePermission {
             scope.launch {
                 val allWaypoints = db.waypointDao().getAll()
+                val allTracks = if (includeTracks) db.trackDao().getAllTracks() else emptyList()
                 val gpxXml = withContext(Dispatchers.IO) {
                     GpxAndMapExporter.buildGpxXml(
                         waypoints = allWaypoints,
                         trackPoints = trackPoints,
-                        includeTracks = includeTracks
+                        includeTracks = includeTracks,
+                        tracks = allTracks
                     )
                 }
                 val fileName = GpxAndMapExporter.buildGpxFileName()
@@ -845,9 +898,60 @@ private fun BaharRootApp(
                 ?: initialAnchorLat
             val lon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
                 ?: initialAnchorLon
+            val nowMs = System.currentTimeMillis()
             val nowHour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-            val currentTide = weatherCache.hours48.firstOrNull()?.tidePhaseLabel
+            val currentTide = weatherCache.resolveCurrentHour()?.tidePhaseLabel
+                ?: weatherCache.hours48.firstOrNull()?.tidePhaseLabel
                 ?: weatherCache.nextHighTideLabel
+
+            val candidateTrack = withContext(Dispatchers.IO) {
+                val active = db.trackDao().getActiveTrack()
+                if (active != null) {
+                    active
+                } else {
+                    val latest = db.trackDao().getLatestTrack()
+                    val isRecent = latest != null &&
+                        (nowMs - (latest.endedAtEpochMs ?: latest.startedAtEpochMs)) <= 30L * 60_000L
+                    val alreadyLinked = latest != null && db.fishingLogDao().countByTrackId(latest.id) > 0
+                    if (isRecent && !alreadyLinked) latest else null
+                }
+            }
+
+            val linkedTrackPoints: List<TrackPointEntity> = if (candidateTrack != null) {
+                withContext(Dispatchers.IO) {
+                    db.trackDao().getPointsForTrack(candidateTrack.id)
+                }
+            } else {
+                emptyList()
+            }
+
+            val computedDurationMs = when {
+                candidateTrack != null -> {
+                    val endMs = candidateTrack.endedAtEpochMs ?: nowMs
+                    (endMs - candidateTrack.startedAtEpochMs).coerceAtLeast(0L)
+                }
+                activeTripConfig.startedAtMs > 0L -> (nowMs - activeTripConfig.startedAtMs).coerceAtLeast(0L)
+                tripComputerState.movingTimeMs > 0L -> tripComputerState.movingTimeMs
+                else -> 0L
+            }
+
+            val computedDistanceM = when {
+                candidateTrack != null && candidateTrack.distanceMeters > 0.0 -> candidateTrack.distanceMeters
+                linkedTrackPoints.size >= 2 -> {
+                    var sum = 0.0
+                    for (i in 0 until linkedTrackPoints.size - 1) {
+                        sum += OfflineGpsEngine.distanceMeters(
+                            linkedTrackPoints[i].latitude,
+                            linkedTrackPoints[i].longitude,
+                            linkedTrackPoints[i + 1].latitude,
+                            linkedTrackPoints[i + 1].longitude
+                        )
+                    }
+                    sum
+                }
+                tripComputerState.totalDistanceMeters > 0.0 -> tripComputerState.totalDistanceMeters
+                else -> 0.0
+            }
 
             db.fishingLogDao().insert(
                 FishingLogEntity(
@@ -858,13 +962,110 @@ private fun BaharRootApp(
                     method = method,
                     abundance = abundance,
                     hourOfDay = nowHour,
-                    windKnots = weatherCache.summaryWindKnots,
-                    waveMeters = weatherCache.summaryWaveMeters,
-                    tideLabel = currentTide
+                    windKnots = weatherCache.activeWindKnots(),
+                    waveMeters = weatherCache.activeWaveMeters(),
+                    tideLabel = currentTide,
+                    trackId = candidateTrack?.id,
+                    durationMs = computedDurationMs,
+                    distanceMeters = computedDistanceM
                 )
             )
             showQuickCatchDialog = false
             snackbarHostState.showSnackbar("تم تسجيل حصيلة ($species · ${abundance.labelAr}) في السجل ✓")
+        }
+    }
+
+    fun viewTripOnMap(trip: PastTripRecord) {
+        scope.launch {
+            val fullPoints = if (trip.trackId != null) {
+                withContext(Dispatchers.IO) {
+                    db.trackDao().getPointsForTrack(trip.trackId)
+                }
+            } else {
+                trip.trackPoints
+            }
+            val fallbackLat = if (trip.latitude != 0.0 || trip.longitude != 0.0) {
+                trip.latitude
+            } else {
+                fullPoints.firstOrNull()?.latitude ?: initialAnchorLat
+            }
+            val fallbackLon = if (trip.latitude != 0.0 || trip.longitude != 0.0) {
+                trip.longitude
+            } else {
+                fullPoints.firstOrNull()?.longitude ?: initialAnchorLon
+            }
+            focusedTripHighlight = FocusedTripHighlight(
+                requestNonce = System.currentTimeMillis(),
+                title = trip.title,
+                trackId = trip.trackId,
+                latitude = fallbackLat,
+                longitude = fallbackLon,
+                trackPoints = fullPoints
+            )
+            activeView = BaharViewMode.MAP
+        }
+    }
+
+    fun shareTripGpx(trip: PastTripRecord) {
+        scope.launch {
+            val fullPoints = if (trip.trackId != null) {
+                withContext(Dispatchers.IO) {
+                    db.trackDao().getPointsForTrack(trip.trackId)
+                }
+            } else {
+                trip.trackPoints
+            }
+            val desc = "${trip.fishSpecies} · ${trip.methodLabel} · الوفرة: ${trip.abundanceLabel} · المسافة: ${String.format(Locale.US, "%.2f", trip.distanceNm)} NM"
+            val gpxXml = withContext(Dispatchers.IO) {
+                GpxAndMapExporter.buildSingleTripGpxXml(
+                    tripTitle = trip.title,
+                    timestampMs = trip.timestampMs,
+                    latitude = trip.latitude,
+                    longitude = trip.longitude,
+                    description = desc,
+                    trackPoints = fullPoints
+                )
+            }
+            val fileResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = GpxAndMapExporter.buildTripGpxFileName()
+                    GpxAndMapExporter.writeGpxToCacheFile(context, fileName, gpxXml)
+                }
+            }
+            fileResult.onFailure { err ->
+                snackbarHostState.showSnackbar("تعذر تجهيز ملف GPX للرحلة: ${err.localizedMessage ?: "خطأ"}")
+            }.onSuccess { file ->
+                GpxAndMapExporter.shareFileViaProvider(
+                    context = context,
+                    file = file,
+                    mimeType = "*/*",
+                    chooserTitle = "مشاركة مسار الرحلة (GPX)",
+                    extraText = "مسار رحلة الصيد \"${trip.title}\" من تطبيق بحّار (${String.format(Locale.US, "%.2f", trip.distanceNm)} ميل بحري)",
+                    preferWhatsApp = false
+                ).onFailure {
+                    snackbarHostState.showSnackbar("تعذر فتح تطبيق المشاركة")
+                }
+            }
+        }
+    }
+
+    fun deleteTripRecord(trip: PastTripRecord) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                if (trip.logId != null) {
+                    db.fishingLogDao().deleteById(trip.logId)
+                }
+                if (trip.trackId != null) {
+                    val remainingRefs = db.fishingLogDao().countByTrackId(trip.trackId)
+                    if (remainingRefs == 0) {
+                        db.trackDao().deleteTrackById(trip.trackId)
+                    }
+                }
+            }
+            if (trip.trackId != null && focusedTripHighlight?.trackId == trip.trackId) {
+                focusedTripHighlight = null
+            }
+            snackbarHostState.showSnackbar("تم حذف الرحلة من السجل ✓")
         }
     }
 
@@ -881,11 +1082,12 @@ private fun BaharRootApp(
     fun handleRefreshWeather() {
         scope.launch {
             isSyncingWeather = true
-            val lat = currentFix?.latitude ?: initialAnchorLat
-            val lon = currentFix?.longitude ?: initialAnchorLon
+            val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+            val lat = validFix?.latitude ?: initialAnchorLat
+            val lon = validFix?.longitude ?: initialAnchorLon
             environmentRepo.refreshWeatherFor48Hours(lat, lon)
                 .onSuccess {
-                    snackbarHostState.showSnackbar("تم حفظ توقعات البحر والمد والجزر لـ 48 ساعة أوفلاين")
+                    snackbarHostState.showSnackbar("تم حفظ الطقس البحري والرياح والأمواج لـ 48 ساعة أوفلاين ✓")
                 }
                 .onFailure {
                     snackbarHostState.showSnackbar("تعذر تحديث الطقس (تأكد من الاتصال قبل الإبحار)")
@@ -940,6 +1142,30 @@ private fun BaharRootApp(
     }
 
     BaharTheme(isNightAmoled = isNightAmoled) {
+        if (!fishermanProfile.termsAcceptedV1) {
+            TermsAndPrivacyScreen(
+                isMandatoryGate = true,
+                acceptedAtMs = fishermanProfile.termsAcceptedAtMs,
+                onAcceptAndContinue = {
+                    registrationManager.acceptTermsV1()
+                },
+                onClose = {}
+            )
+        } else if (!hasEnteredAppAfterReg) {
+            RegistrationGateScreen(
+                profile = fishermanProfile,
+                onSubmitRegistration = { fullName, phone ->
+                    registrationManager.registerAndSync(fullName, phone)
+                },
+                onActivateOfflineKey = { key ->
+                    val res = subscriptionManager.activateWithOfflineKey(key)
+                    res.valid to res.reason
+                },
+                onContinueFreeVersion = {
+                    hasEnteredAppAfterReg = true
+                }
+            )
+        } else {
         val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
 
         @Composable
@@ -972,6 +1198,14 @@ private fun BaharRootApp(
                         onClick = {
                             showMoreDropdown = false
                             activeView = BaharViewMode.WAYPOINTS
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("الانتقال: رحلاتي السابقة (${pastTrips.size})", fontWeight = FontWeight.SemiBold) },
+                        leadingIcon = { Icon(BaharIcons.RouteLine, contentDescription = null) },
+                        onClick = {
+                            showMoreDropdown = false
+                            activeView = BaharViewMode.TRIPS
                         }
                     )
                     DropdownMenuItem(
@@ -1155,6 +1389,15 @@ private fun BaharRootApp(
                         onClick = {
                             showMoreDropdown = false
                             upgradeGateFeature = "إدارة وتفعيل باقة بحّار Pro"
+                        }
+                    )
+
+                    DropdownMenuItem(
+                        text = { Text("شروط الاستخدام والخصوصية") },
+                        leadingIcon = { Icon(BaharIcons.PolicyShield, contentDescription = null) },
+                        onClick = {
+                            showMoreDropdown = false
+                            showTermsAndPrivacyDialog = true
                         }
                     )
                 }
@@ -1406,6 +1649,17 @@ private fun BaharRootApp(
                             fontWeight = FontWeight.ExtraBold,
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 2.dp)
                         )
+                        if (fishermanProfile.isRegistered) {
+                            Text(
+                                text = "${fishermanProfile.fullName} · ${fishermanProfile.phone}",
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 1.dp)
+                            )
+                        }
                         Text(
                             text = if (subState.isCurrentlyActive()) {
                                 "باقة Pro مفعّلة ✓ — خرائط وملاحة بحرية"
@@ -1422,6 +1676,7 @@ private fun BaharRootApp(
                             Triple(BaharViewMode.MAP, BaharIcons.MapNav, "الخريطة (كامل الشاشة)"),
                             Triple(BaharViewMode.COMPASS, BaharIcons.CompassExplore, BaharViewMode.COMPASS.labelAr),
                             Triple(BaharViewMode.WAYPOINTS, BaharIcons.BookmarksPoints, BaharViewMode.WAYPOINTS.labelAr),
+                            Triple(BaharViewMode.TRIPS, BaharIcons.RouteLine, BaharViewMode.TRIPS.labelAr),
                             Triple(BaharViewMode.OFFLINE_MAPS, BaharIcons.CoastOffline, "${BaharViewMode.OFFLINE_MAPS.labelAr} والخرائط")
                         )
                         for ((mode, icon, label) in drawerScreens) {
@@ -1433,9 +1688,15 @@ private fun BaharRootApp(
                                     )
                                 },
                                 icon = { Icon(imageVector = icon, contentDescription = label) },
-                                badge = if (mode == BaharViewMode.WAYPOINTS && waypoints.isNotEmpty()) {
-                                    { Text(waypoints.size.toString(), fontWeight = FontWeight.Bold) }
-                                } else null,
+                                badge = when {
+                                    mode == BaharViewMode.WAYPOINTS && waypoints.isNotEmpty() -> {
+                                        { Text(waypoints.size.toString(), fontWeight = FontWeight.Bold) }
+                                    }
+                                    mode == BaharViewMode.TRIPS && pastTrips.isNotEmpty() -> {
+                                        { Text(pastTrips.size.toString(), fontWeight = FontWeight.Bold) }
+                                    }
+                                    else -> null
+                                },
                                 selected = activeView == mode,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
@@ -1643,6 +1904,16 @@ private fun BaharRootApp(
                             onClick = {
                                 scope.launch { drawerState.close() }
                                 upgradeGateFeature = "إدارة وتفعيل باقة بحّار Pro"
+                            },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                        )
+                        NavigationDrawerItem(
+                            label = { Text("شروط الاستخدام والخصوصية") },
+                            icon = { Icon(BaharIcons.PolicyShield, contentDescription = null) },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                showTermsAndPrivacyDialog = true
                             },
                             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                         )
@@ -1900,6 +2171,8 @@ private fun BaharRootApp(
                                     }
                                 }
                             },
+                            focusedTripHighlight = focusedTripHighlight,
+                            onClearFocusedTrip = { focusedTripHighlight = null },
                             topBarContent = { BaharFloatingTopBar() }
                         )
 
@@ -1924,6 +2197,22 @@ private fun BaharRootApp(
                                 },
                                 onNavigateToPort = { handleReturnToPortOrSetPort() },
                                 onSwitchToMap = { activeView = BaharViewMode.MAP }
+                            )
+                        }
+
+                        BaharViewMode.TRIPS -> Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                                .navigationBarsPadding()
+                        ) {
+                            PastTripsScreen(
+                                trips = pastTrips,
+                                onViewOnMap = { trip -> viewTripOnMap(trip) },
+                                onShareTripGpx = { trip -> shareTripGpx(trip) },
+                                onDeleteTrip = { trip -> deleteTripRecord(trip) },
+                                onStartNewTrip = { showTripSetupDialog = true },
+                                onQuickLogCatch = { showQuickCatchDialog = true }
                             )
                         }
 
@@ -2876,6 +3165,20 @@ private fun BaharRootApp(
             )
         }
 
+        if (showTermsAndPrivacyDialog) {
+            Dialog(
+                onDismissRequest = { showTermsAndPrivacyDialog = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                TermsAndPrivacyScreen(
+                    isMandatoryGate = false,
+                    acceptedAtMs = fishermanProfile.termsAcceptedAtMs,
+                    onAcceptAndContinue = { showTermsAndPrivacyDialog = false },
+                    onClose = { showTermsAndPrivacyDialog = false }
+                )
+            }
+        }
+
         AppUpdateDialog(
             state = updateState,
             onStartUpdate = {
@@ -2890,5 +3193,6 @@ private fun BaharRootApp(
                 appUpdateManager.dismissDialog()
             }
         )
+        }
     }
 }

@@ -105,7 +105,10 @@ data class FishingLogEntity(
     val windKnots: Double,
     val waveMeters: Double,
     val tideLabel: String,
-    val notes: String = ""
+    val notes: String = "",
+    val trackId: Long? = null,
+    val durationMs: Long = 0L,
+    val distanceMeters: Double = 0.0
 )
 
 enum class SignalLevel(val labelAr: String, val score: Int) {

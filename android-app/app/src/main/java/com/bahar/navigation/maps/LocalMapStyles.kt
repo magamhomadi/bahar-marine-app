@@ -39,7 +39,7 @@ object LocalMapStyles {
                   "type": "raster",
                   "tiles": ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
                   "tileSize": 256,
-                  "maxzoom": 19,
+                  "maxzoom": 18,
                   "attribution": "© OpenStreetMap"
                 },
                 "openseamap_seamarks": {
@@ -514,17 +514,23 @@ enum class MarineMapLayerMode(
         "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
         18
     ),
+    MAGELLAN_DAYLIGHT(
+        "خريطة ماجلان (نهارية)",
+        "🧭",
+        "https://tiles.openfreemap.org/planet",
+        16
+    ),
     OCEAN_BATHYMETRY(
         "أعماق البحار",
         "🌊",
         "https://server.arcgisonline.com/ArcGIS/rest/services/Ocean/World_Ocean_Base/MapServer/tile/{z}/{y}/{x}",
-        16
+        10
     ),
     COAST_OSM(
         "السواحل والمدن",
         "🗺️",
         "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-        19
+        18
     )
 }
 
@@ -533,6 +539,9 @@ fun buildMarineLayerStyleJson(
     isNightAmoled: Boolean,
     useVectorLabelsFallback: Boolean = false
 ): String {
+    if (mode == MarineMapLayerMode.MAGELLAN_DAYLIGHT) {
+        return buildMagellanDaylightStyleJson()
+    }
     val bgColor = if (isNightAmoled) "#041224" else "#CFE8F7"
     val supportsMarineLabels = mode == MarineMapLayerMode.SATELLITE_MARINE ||
         mode == MarineMapLayerMode.OCEAN_BATHYMETRY
@@ -617,6 +626,7 @@ fun buildMarineLayerStyleJson(
                     put("raster-opacity", 1.0)
                 }
             }
+            MarineMapLayerMode.MAGELLAN_DAYLIGHT -> Unit
         }
     }
 
@@ -873,6 +883,413 @@ fun buildMarineLayerStyleJson(
         if (supportsMarineLabels) {
             put("glyphs", "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf")
         }
+        put("sources", sources)
+        put("layers", layers)
+    }.toString()
+}
+
+private fun buildMagellanDaylightStyleJson(): String {
+    val arabicNameCoalesce = JSONArray().apply {
+        put("coalesce")
+        put(JSONArray().put("get").put("name:ar"))
+        put(JSONArray().put("get").put("name"))
+    }
+    val highContrastLabelPaint = JSONObject().apply {
+        put("text-color", "#000000")
+        put("text-halo-color", "#FFFFFF")
+        put("text-halo-width", 2.5)
+        put("text-halo-blur", 0.3)
+    }
+
+    val sources = JSONObject().apply {
+        put(
+            "openfreemap_planet",
+            JSONObject().apply {
+                put("type", "vector")
+                put("url", "https://tiles.openfreemap.org/planet")
+            }
+        )
+        put(
+            "openseamap_seamarks",
+            JSONObject().apply {
+                put("type", "raster")
+                put("tiles", JSONArray().put("https://tiles.openseamap.org/seamark/{z}/{x}/{y}.png"))
+                put("tileSize", 256)
+                put("maxzoom", 18)
+            }
+        )
+    }
+
+    val layers = JSONArray().apply {
+        // 1. Land & Islands: high-visibility sandy beige/light yellow (#F4E7C5)
+        put(
+            JSONObject().apply {
+                put("id", "magellan_land_bg")
+                put("type", "background")
+                put("paint", JSONObject().put("background-color", "#F4E7C5"))
+            }
+        )
+
+        // Subtle landcover / coastal sand & built-up harbor areas without diluting #F4E7C5 contrast
+        put(
+            JSONObject().apply {
+                put("id", "magellan_landcover_sand")
+                put("type", "fill")
+                put("source", "openfreemap_planet")
+                put("source-layer", "landcover")
+                put("filter", JSONArray().put("==").put(JSONArray().put("get").put("class")).put("sand"))
+                put("paint", JSONObject().put("fill-color", "#F7ECCA").put("fill-opacity", 0.65))
+            }
+        )
+        put(
+            JSONObject().apply {
+                put("id", "magellan_landuse_urban")
+                put("type", "fill")
+                put("source", "openfreemap_planet")
+                put("source-layer", "landuse")
+                put(
+                    "filter",
+                    JSONArray().apply {
+                        put("in")
+                        put(JSONArray().put("get").put("class"))
+                        put(
+                            JSONArray().apply {
+                                put("literal")
+                                put(JSONArray().put("residential").put("commercial").put("industrial").put("harbour").put("port"))
+                            }
+                        )
+                    }
+                )
+                put("paint", JSONObject().put("fill-color", "#E6D6AE").put("fill-opacity", 0.65))
+            }
+        )
+
+        // 2. Sea & Waters: clear sky-cyan (#B8E1FF) for shallow/coastal/bays/inland, deeper blue (#6AB3E8) for open sea
+        put(
+            JSONObject().apply {
+                put("id", "magellan_water_fill")
+                put("type", "fill")
+                put("source", "openfreemap_planet")
+                put("source-layer", "water")
+                put(
+                    "paint",
+                    JSONObject().put(
+                        "fill-color",
+                        JSONArray().apply {
+                            put("match")
+                            put(JSONArray().put("get").put("class"))
+                            put("ocean"); put("#6EB5EA")
+                            put("#B8E1FF")
+                        }
+                    )
+                )
+            }
+        )
+        put(
+            JSONObject().apply {
+                put("id", "magellan_waterway_lines")
+                put("type", "line")
+                put("source", "openfreemap_planet")
+                put("source-layer", "waterway")
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put(
+                    "paint",
+                    JSONObject()
+                        .put("line-color", "#B8E1FF")
+                        .put(
+                            "line-width",
+                            JSONArray().apply {
+                                put("interpolate")
+                                put(JSONArray().put("linear"))
+                                put(JSONArray().put("zoom"))
+                                put(6); put(1.0)
+                                put(12); put(2.8)
+                                put(16); put(4.5)
+                            }
+                        )
+                )
+            }
+        )
+
+        // 3. Coastal roads, piers & buildings for port/harbor orientation
+        put(
+            JSONObject().apply {
+                put("id", "magellan_roads")
+                put("type", "line")
+                put("source", "openfreemap_planet")
+                put("source-layer", "transportation")
+                put("minzoom", 11)
+                put("filter", JSONArray().put("!=").put(JSONArray().put("get").put("class")).put("pier"))
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put(
+                    "paint",
+                    JSONObject()
+                        .put("line-color", "#B4A382")
+                        .put(
+                            "line-width",
+                            JSONArray().apply {
+                                put("interpolate")
+                                put(JSONArray().put("linear"))
+                                put(JSONArray().put("zoom"))
+                                put(11); put(0.9)
+                                put(15); put(2.2)
+                            }
+                        )
+                )
+            }
+        )
+        put(
+            JSONObject().apply {
+                put("id", "magellan_piers")
+                put("type", "line")
+                put("source", "openfreemap_planet")
+                put("source-layer", "transportation")
+                put("minzoom", 11)
+                put("filter", JSONArray().put("==").put(JSONArray().put("get").put("class")).put("pier"))
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put(
+                    "paint",
+                    JSONObject()
+                        .put("line-color", "#1E293B")
+                        .put("line-width", 2.6)
+                )
+            }
+        )
+        put(
+            JSONObject().apply {
+                put("id", "magellan_buildings")
+                put("type", "fill")
+                put("source", "openfreemap_planet")
+                put("source-layer", "building")
+                put("minzoom", 14)
+                put(
+                    "paint",
+                    JSONObject()
+                        .put("fill-color", "#DFCFA8")
+                        .put("fill-outline-color", "#8C7D5E")
+                        .put("fill-opacity", 0.78)
+                )
+            }
+        )
+
+        // 4. Thick dark coastline border (#1E293B) around all land & islands
+        put(
+            JSONObject().apply {
+                put("id", "magellan_coastline_border")
+                put("type", "line")
+                put("source", "openfreemap_planet")
+                put("source-layer", "water")
+                put("layout", JSONObject().put("line-cap", "round").put("line-join", "round"))
+                put(
+                    "paint",
+                    JSONObject()
+                        .put("line-color", "#1E293B")
+                        .put(
+                            "line-width",
+                            JSONArray().apply {
+                                put("interpolate")
+                                put(JSONArray().put("linear"))
+                                put(JSONArray().put("zoom"))
+                                put(3); put(1.5)
+                                put(8); put(2.5)
+                                put(12); put(3.4)
+                                put(16); put(4.2)
+                            }
+                        )
+                )
+            }
+        )
+
+        // Maritime/International borders
+        put(
+            JSONObject().apply {
+                put("id", "magellan_admin_boundaries")
+                put("type", "line")
+                put("source", "openfreemap_planet")
+                put("source-layer", "boundary")
+                put("filter", JSONArray().put("==").put(JSONArray().put("get").put("admin_level")).put(2))
+                put(
+                    "paint",
+                    JSONObject()
+                        .put("line-color", "#334155")
+                        .put("line-width", 1.6)
+                        .put("line-dasharray", JSONArray().put(3.0).put(2.0))
+                )
+            }
+        )
+
+        // 5. High-contrast Arabic labels: bold black text with thick 2.5 white halo
+        put(
+            JSONObject().apply {
+                put("id", "magellan_water_labels")
+                put("type", "symbol")
+                put("source", "openfreemap_planet")
+                put("source-layer", "water_name")
+                put("minzoom", 2)
+                put(
+                    "layout",
+                    JSONObject().apply {
+                        put("text-field", arabicNameCoalesce)
+                        put("text-font", JSONArray().put("Noto Sans Bold"))
+                        put(
+                            "text-size",
+                            JSONArray().apply {
+                                put("interpolate")
+                                put(JSONArray().put("linear"))
+                                put(JSONArray().put("zoom"))
+                                put(3); put(14)
+                                put(8); put(17)
+                                put(12); put(20)
+                            }
+                        )
+                        put("text-max-width", 8)
+                        put("text-padding", 4)
+                    }
+                )
+                put("paint", highContrastLabelPaint)
+            }
+        )
+        put(
+            JSONObject().apply {
+                put("id", "magellan_place_labels")
+                put("type", "symbol")
+                put("source", "openfreemap_planet")
+                put("source-layer", "place")
+                put("minzoom", 3)
+                put(
+                    "filter",
+                    JSONArray().apply {
+                        put("in")
+                        put(JSONArray().put("get").put("class"))
+                        put(
+                            JSONArray().apply {
+                                put("literal")
+                                put(
+                                    JSONArray()
+                                        .put("country")
+                                        .put("state")
+                                        .put("city")
+                                        .put("town")
+                                        .put("village")
+                                        .put("hamlet")
+                                        .put("island")
+                                        .put("islet")
+                                        .put("archipelago")
+                                )
+                            }
+                        )
+                    }
+                )
+                put(
+                    "layout",
+                    JSONObject().apply {
+                        put("text-field", arabicNameCoalesce)
+                        put("text-font", JSONArray().put("Noto Sans Bold"))
+                        put(
+                            "text-size",
+                            JSONArray().apply {
+                                put("interpolate")
+                                put(JSONArray().put("linear"))
+                                put(JSONArray().put("zoom"))
+                                put(3); put(13)
+                                put(8); put(16)
+                                put(13); put(19)
+                            }
+                        )
+                        put("text-max-width", 8)
+                        put("text-padding", 3)
+                    }
+                )
+                put("paint", highContrastLabelPaint)
+            }
+        )
+        put(
+            JSONObject().apply {
+                put("id", "magellan_port_labels")
+                put("type", "symbol")
+                put("source", "openfreemap_planet")
+                put("source-layer", "poi")
+                put("minzoom", 8)
+                put(
+                    "filter",
+                    JSONArray().apply {
+                        put("any")
+                        put(
+                            JSONArray().apply {
+                                put("in")
+                                put(JSONArray().put("get").put("class"))
+                                put(
+                                    JSONArray().apply {
+                                        put("literal")
+                                        put(JSONArray().put("harbor").put("marina").put("ferry_terminal").put("port"))
+                                    }
+                                )
+                            }
+                        )
+                        put(
+                            JSONArray().apply {
+                                put("in")
+                                put(JSONArray().put("get").put("subclass"))
+                                put(
+                                    JSONArray().apply {
+                                        put("literal")
+                                        put(
+                                            JSONArray()
+                                                .put("harbour")
+                                                .put("harbor")
+                                                .put("marina")
+                                                .put("dock")
+                                                .put("ferry_terminal")
+                                                .put("slipway")
+                                                .put("pier")
+                                                .put("port")
+                                                .put("lighthouse")
+                                        )
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+                put(
+                    "layout",
+                    JSONObject().apply {
+                        put("text-field", arabicNameCoalesce)
+                        put("text-font", JSONArray().put("Noto Sans Bold"))
+                        put(
+                            "text-size",
+                            JSONArray().apply {
+                                put("interpolate")
+                                put(JSONArray().put("linear"))
+                                put(JSONArray().put("zoom"))
+                                put(8); put(13)
+                                put(13); put(15)
+                                put(16); put(17)
+                            }
+                        )
+                        put("text-max-width", 8)
+                        put("text-padding", 2)
+                    }
+                )
+                put("paint", highContrastLabelPaint)
+            }
+        )
+
+        // 6. OpenSeaMap seamarks & buoys layer on top
+        put(
+            JSONObject().apply {
+                put("id", "openseamap_layer")
+                put("type", "raster")
+                put("source", "openseamap_seamarks")
+                put("paint", JSONObject().put("raster-opacity", 1.0))
+            }
+        )
+    }
+
+    return JSONObject().apply {
+        put("version", 8)
+        put("name", "BaharMagellanDaylightStyle")
+        put("glyphs", "https://tiles.openfreemap.org/fonts/{fontstack}/{range}.pbf")
         put("sources", sources)
         put("layers", layers)
     }.toString()

@@ -58,8 +58,17 @@ interface TrackDao {
     @Query("SELECT * FROM tracks ORDER BY startedAtEpochMs DESC")
     fun observeAllTracks(): Flow<List<TrackEntity>>
 
+    @Query("SELECT * FROM tracks ORDER BY startedAtEpochMs DESC")
+    suspend fun getAllTracks(): List<TrackEntity>
+
     @Query("SELECT * FROM tracks WHERE isActive = 1 LIMIT 1")
     suspend fun getActiveTrack(): TrackEntity?
+
+    @Query("SELECT * FROM tracks ORDER BY startedAtEpochMs DESC LIMIT 1")
+    suspend fun getLatestTrack(): TrackEntity?
+
+    @Query("SELECT * FROM tracks WHERE id = :trackId LIMIT 1")
+    suspend fun getTrackById(trackId: Long): TrackEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTrack(track: TrackEntity): Long
@@ -67,11 +76,17 @@ interface TrackDao {
     @Query("UPDATE tracks SET isActive = 0, endedAtEpochMs = :endedAtMs, distanceMeters = :distanceMeters WHERE id = :trackId")
     suspend fun finishTrack(trackId: Long, endedAtMs: Long, distanceMeters: Double)
 
+    @Query("DELETE FROM tracks WHERE id = :trackId")
+    suspend fun deleteTrackById(trackId: Long)
+
     @Insert
     suspend fun insertPoint(point: TrackPointEntity)
 
     @Query("SELECT * FROM track_points WHERE trackId = :trackId ORDER BY timestampMs ASC")
     fun observePointsForTrack(trackId: Long): Flow<List<TrackPointEntity>>
+
+    @Query("SELECT * FROM track_points WHERE trackId = :trackId ORDER BY timestampMs ASC")
+    suspend fun getPointsForTrack(trackId: Long): List<TrackPointEntity>
 
     @Query("SELECT * FROM track_points ORDER BY timestampMs ASC LIMIT 1200")
     fun observeAllPoints(): Flow<List<TrackPointEntity>>
@@ -85,11 +100,17 @@ interface FishingLogDao {
     @Query("SELECT * FROM fishing_logs ORDER BY timestampMs DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 120): List<FishingLogEntity>
 
+    @Query("SELECT COUNT(*) FROM fishing_logs WHERE trackId = :trackId")
+    suspend fun countByTrackId(trackId: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(log: FishingLogEntity): Long
 
     @Delete
     suspend fun delete(log: FishingLogEntity)
+
+    @Query("DELETE FROM fishing_logs WHERE id = :id")
+    suspend fun deleteById(id: Long)
 }
 
 @Dao

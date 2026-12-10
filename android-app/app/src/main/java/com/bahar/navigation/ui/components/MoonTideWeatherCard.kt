@@ -2,6 +2,7 @@ package com.bahar.navigation.ui.components
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,6 +38,9 @@ import androidx.compose.ui.unit.dp
 import com.bahar.navigation.data.MoonSolunarEngine
 import com.bahar.navigation.data.OfflineMarineWeatherCache
 import com.bahar.navigation.data.TideStrengthType
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.cos
 
@@ -56,6 +60,39 @@ fun MoonTideWeatherCard(
     var selectedDayIdx by remember { mutableIntStateOf(0) }
     val selectedDay = forecastDays.getOrElse(selectedDayIdx) { forecastDays.first() }
 
+    val nowMs = remember(weatherCache.updatedAtEpochMs, selectedDayIdx) {
+        System.currentTimeMillis()
+    }
+    val activeWind = remember(weatherCache, nowMs) { weatherCache.activeWindKnots(nowMs) }
+    val activeWindDirAr = remember(weatherCache, nowMs) { weatherCache.activeWindDirAr(nowMs) }
+    val activeWindDirDeg = remember(weatherCache, nowMs) { weatherCache.activeWindDirDeg(nowMs) }
+    val activeWave = remember(weatherCache, nowMs) { weatherCache.activeWaveMeters(nowMs) }
+    val activeWaveDirAr = remember(weatherCache, nowMs) { weatherCache.activeWaveDirAr(nowMs) }
+    val activeWaveDirDeg = remember(weatherCache, nowMs) { weatherCache.activeWaveDirDeg(nowMs) }
+    val activeTempC = remember(weatherCache, nowMs) { weatherCache.activeTempC(nowMs) }
+    val activeVisibilityLabel = remember(weatherCache, nowMs) { weatherCache.activeVisibilityLabelAr(nowMs) }
+    val activeHasFog = remember(weatherCache, nowMs) { weatherCache.activeHasFog(nowMs) }
+
+    val isWindHazard = activeWind > 18.0
+    val isWaveHazard = activeWave > 1.5
+    val isHazardNow = isWindHazard || isWaveHazard
+    val isUpcomingHazard = !isHazardNow &&
+        (weatherCache.maxWind48Knots > 18.0 || weatherCache.maxWave48Meters > 1.5)
+
+    val cacheStatusText = remember(weatherCache.updatedAtEpochMs, weatherCache.isFallbackEstimate) {
+        if (weatherCache.updatedAtEpochMs > 0L && !weatherCache.isFallbackEstimate) {
+            val fmt = SimpleDateFormat("dd/MM HH:mm", Locale.US)
+            val updatedStr = fmt.format(Date(weatherCache.updatedAtEpochMs))
+            if (weatherCache.isCacheValid48h(nowMs)) {
+                "مخزّن للعمل أوفلاين (48 ساعة) · آخر تحديث $updatedStr"
+            } else {
+                "كاش قديم ($updatedStr) — يُفضّل التحديث عند توفر الشبكة"
+            }
+        } else {
+            "تقدير مبدئي — اضغط تحديث لجلب طقس Open-Meteo وحفظه 48 ساعة"
+        }
+    }
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(18.dp),
@@ -69,6 +106,145 @@ fun MoonTideWeatherCard(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            // Marine Weather Summary + 48h Offline Status + Red Warning Badge
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(
+                        color = if (isHazardNow) {
+                            Color(0xFFDC2626).copy(alpha = 0.08f)
+                        } else {
+                            MaterialTheme.colorScheme.surface
+                        },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .border(
+                        width = if (isHazardNow) 1.5.dp else 1.dp,
+                        color = if (isHazardNow) {
+                            Color(0xFFDC2626)
+                        } else {
+                            MaterialTheme.colorScheme.outlineVariant
+                        },
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    .padding(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "حالة الطقس البحرية",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.ExtraBold
+                        )
+                        Text(
+                            text = cacheStatusText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (isHazardNow || isUpcomingHazard) {
+                        Surface(
+                            color = Color(0xFFDC2626),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = if (isHazardNow) "⚠️ تحذير بحري" else "⚠️ تحذير 48س",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                if (isHazardNow) {
+                    Surface(
+                        color = Color(0xFFDC2626),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        val reasons = buildList {
+                            if (isWindHazard) {
+                                add("الرياح ${String.format(Locale.US, "%.1f", activeWind)} عقدة (> 18 عقدة)")
+                            }
+                            if (isWaveHazard) {
+                                add("الموج ${String.format(Locale.US, "%.1f", activeWave)} م (> 1.5 م)")
+                            }
+                        }.joinToString(" · ")
+                        Text(
+                            text = "تنبيه خطر للإبحار: $reasons",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                        )
+                    }
+                } else if (isUpcomingHazard) {
+                    Surface(
+                        color = Color(0xFFDC2626).copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "تحذير خلال الـ 48 ساعة القادمة: تصل الرياح إلى ${String.format(Locale.US, "%.0f", weatherCache.maxWind48Knots)} عقدة والموج ${String.format(Locale.US, "%.1f", weatherCache.maxWave48Meters)} م",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFFDC2626),
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+
+                // Wind & Wave row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    WeatherStatTile(
+                        title = "الرياح والاتجاه",
+                        primaryValue = "${String.format(Locale.US, "%.1f", activeWind)} عقدة",
+                        secondaryValue = "$activeWindDirAr ($activeWindDirDeg°)",
+                        isAlert = isWindHazard,
+                        modifier = Modifier.weight(1f)
+                    )
+                    WeatherStatTile(
+                        title = "ارتفاع الموج واتجاهه",
+                        primaryValue = "${String.format(Locale.US, "%.1f", activeWave)} متر",
+                        secondaryValue = "$activeWaveDirAr ($activeWaveDirDeg°)",
+                        isAlert = isWaveHazard,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                // Temperature & Visibility / Fog row
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    WeatherStatTile(
+                        title = "درجة الحرارة",
+                        primaryValue = "${String.format(Locale.US, "%.1f", activeTempC)}° م",
+                        secondaryValue = weatherCache.locationLabel,
+                        isAlert = false,
+                        modifier = Modifier.weight(1f)
+                    )
+                    WeatherStatTile(
+                        title = "مدى الرؤية / الضباب",
+                        primaryValue = activeVisibilityLabel,
+                        secondaryValue = if (activeHasFog) "تنبيه ضباب — خفّض السرعة" else "رؤية ملاحية مناسبة",
+                        isAlert = activeHasFog,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -76,7 +252,7 @@ fun MoonTideWeatherCard(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "القمر والمد والطقس",
+                        text = "القمر والمد والأوقات الفلكية",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.ExtraBold
                     )
@@ -159,7 +335,7 @@ fun MoonTideWeatherCard(
                 }
             }
 
-            // Spring / Neap Tide + Local Cached Tide & Weather Merge
+            // Spring / Neap Tide + Local Cached Tide
             val tideBg = when (selectedDay.tideStrength) {
                 TideStrengthType.SPRING_HIGH -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
                 TideStrengthType.NEAP_CALM -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
@@ -199,11 +375,6 @@ fun MoonTideWeatherCard(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    Text(
-                        text = "الطقس المحفوظ: رياح ${"%.1f".format(weatherCache.summaryWindKnots)} عقدة (${weatherCache.summaryWindDirAr}) · موج ${"%.1f".format(weatherCache.summaryWaveMeters)} م",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
             }
 
@@ -232,6 +403,48 @@ fun MoonTideWeatherCard(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun WeatherStatTile(
+    title: String,
+    primaryValue: String,
+    secondaryValue: String,
+    isAlert: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier,
+        shape = RoundedCornerShape(10.dp),
+        color = if (isAlert) {
+            Color(0xFFDC2626).copy(alpha = 0.12f)
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.55f)
+        }
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = primaryValue,
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.ExtraBold,
+                color = if (isAlert) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurface
+            )
+            Text(
+                text = secondaryValue,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isAlert) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 2
+            )
         }
     }
 }

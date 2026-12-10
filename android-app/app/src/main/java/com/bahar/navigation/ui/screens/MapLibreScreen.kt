@@ -5,6 +5,7 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.Path as AndroidPath
 import android.graphics.RectF
 import android.util.Log
 import androidx.compose.animation.animateContentSize
@@ -25,6 +26,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
@@ -34,6 +36,8 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
@@ -52,13 +56,16 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -118,8 +125,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 import org.maplibre.android.annotations.IconFactory
 import org.maplibre.android.annotations.MarkerOptions
+import org.maplibre.android.camera.CameraPosition
 import org.maplibre.android.camera.CameraUpdateFactory
 import org.maplibre.android.geometry.LatLng
+import org.maplibre.android.geometry.LatLngBounds
 import org.maplibre.android.maps.MapLibreMap
 import org.maplibre.android.maps.MapView
 import org.maplibre.android.maps.Style
@@ -140,6 +149,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -159,6 +169,15 @@ sealed class SelectedMapPoint {
     data class AiSpot(val spot: RecommendedFishingSpot) : SelectedMapPoint()
     data class SignalSpot(val spot: SignalSpotEntity) : SelectedMapPoint()
 }
+
+data class FocusedTripHighlight(
+    val requestNonce: Long,
+    val title: String,
+    val trackId: Long?,
+    val latitude: Double,
+    val longitude: Double,
+    val trackPoints: List<TrackPointEntity>
+)
 
 private data class NearestSignalCandidate(
     val title: String,
@@ -242,6 +261,8 @@ fun MapLibreScreen(
     isCrosshairRouteBuilderActive: Boolean = false,
     onCloseCrosshairRouteBuilder: () -> Unit = {},
     onStartBuiltRoute: (List<WaypointEntity>, Boolean) -> Unit = { _, _ -> },
+    focusedTripHighlight: FocusedTripHighlight? = null,
+    onClearFocusedTrip: () -> Unit = {},
     topBarContent: @Composable () -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -254,17 +275,22 @@ fun MapLibreScreen(
     var appliedStyleSignature by remember { mutableStateOf<String?>(null) }
     var markerRenderSignature by remember { mutableStateOf<String?>(null) }
     var followBoatCamera by remember { mutableStateOf(true) }
+    var isHeadingUpCamera by remember { mutableStateOf(false) }
+    var currentCameraBearing by remember { mutableDoubleStateOf(0.0) }
+    var lastAnimatedBearingDeg by remember { mutableFloatStateOf(0f) }
+    var lastHeadingAnimTimeMs by remember { mutableLongStateOf(0L) }
     var hasCenteredOnRealGps by remember { mutableStateOf(false) }
     var selectedPoint by remember { mutableStateOf<SelectedMapPoint?>(null) }
     var showNearestSignalDialog by remember { mutableStateOf(false) }
+    var showLayerMenu by remember { mutableStateOf(false) }
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var rulerPoints by remember { mutableStateOf<List<LatLng>>(emptyList()) }
     var routeBuilderPoints by remember { mutableStateOf<List<WaypointEntity>>(emptyList()) }
     var crosshairCenter by remember {
         mutableStateOf(
             LatLng(
-                initialAnchorLat.takeIf { it != 0.0 || initialAnchorLon != 0.0 } ?: OfflineGpsEngine.DEFAULT_HODEIDAH_LAT,
-                initialAnchorLon.takeIf { it != 0.0 || initialAnchorLon != 0.0 } ?: OfflineGpsEngine.DEFAULT_HODEIDAH_LON
+                initialAnchorLat.takeIf { it != 0.0 || it.isNaN().not() && (it != 0.0 || initialAnchorLon != 0.0) } ?: OfflineGpsEngine.DEFAULT_HODEIDAH_LAT,
+                initialAnchorLon.takeIf { initialAnchorLat != 0.0 || initialAnchorLon != 0.0 } ?: OfflineGpsEngine.DEFAULT_HODEIDAH_LON
             )
         )
     }
@@ -293,6 +319,7 @@ fun MapLibreScreen(
     }
 
     var selectedLayerMode by remember { mutableStateOf(MarineMapLayerMode.SATELLITE_MARINE) }
+    val latestLayerMode by rememberUpdatedState(selectedLayerMode)
     var useLocalChartFile by remember(
         validActiveChartFile?.absolutePath,
         validActiveChartFile?.length(),
@@ -421,7 +448,10 @@ fun MapLibreScreen(
                 lower.contains("glyph") ||
                 lower.contains("fonts") ||
                 lower.contains(".pbf")
-            if (isVectorLabelError && !useVectorLabelsFallback) {
+            val modeNow = latestLayerMode
+            val supportsEsriFallback = modeNow == MarineMapLayerMode.SATELLITE_MARINE ||
+                modeNow == MarineMapLayerMode.OCEAN_BATHYMETRY
+            if (isVectorLabelError && supportsEsriFallback && !useVectorLabelsFallback) {
                 Log.w(TAG, "OpenFreeMap vector labels failed; activating ESRI Reference fallback")
                 useVectorLabelsFallback = true
                 mapInstance?.style?.getLayer("esri_reference_fallback_layer")
@@ -452,7 +482,9 @@ fun MapLibreScreen(
     // automatically enable ESRI World_Boundaries_and_Places fallback if unreachable.
     LaunchedEffect(selectedLayerMode, useLocalChartFile, styleAttemptNonce) {
         if (useLocalChartFile && validActiveChartFile != null) return@LaunchedEffect
-        if (selectedLayerMode == MarineMapLayerMode.COAST_OSM) return@LaunchedEffect
+        if (selectedLayerMode == MarineMapLayerMode.COAST_OSM ||
+            selectedLayerMode == MarineMapLayerMode.MAGELLAN_DAYLIGHT
+        ) return@LaunchedEffect
         if (useVectorLabelsFallback) return@LaunchedEffect
 
         val reachable = withContext(Dispatchers.IO) {
@@ -461,7 +493,7 @@ fun MapLibreScreen(
                     connectTimeout = 5500
                     readTimeout = 5500
                     requestMethod = "GET"
-                    setRequestProperty("User-Agent", "BaharMarineApp/1.5 (Android)")
+                    setRequestProperty("User-Agent", MapLibreNetworkConfig.USER_AGENT)
                 }
                 try {
                     conn.responseCode in 200..299
@@ -531,7 +563,8 @@ fun MapLibreScreen(
                 signalSpots = signalSpots,
                 trackPoints = trackPoints,
                 activeRouteState = activeRouteState,
-                recommendedSpots = recommendedSpots
+                recommendedSpots = recommendedSpots,
+                focusedTripHighlight = focusedTripHighlight
             )
         }
     }
@@ -574,7 +607,7 @@ fun MapLibreScreen(
         }
     }
 
-    // Update GeoJSON layers, markers, route lines, AI highlights, and smooth camera tracking
+    // Update GeoJSON layers & markers cleanly
     LaunchedEffect(
         mapInstance,
         activeFilter,
@@ -586,6 +619,7 @@ fun MapLibreScreen(
         trackPoints,
         activeRouteState,
         recommendedSpots,
+        focusedTripHighlight,
         styleLoaded
     ) {
         val map = mapInstance ?: return@LaunchedEffect
@@ -602,32 +636,9 @@ fun MapLibreScreen(
             signalSpots = signalSpots,
             trackPoints = trackPoints,
             activeRouteState = activeRouteState,
-            recommendedSpots = recommendedSpots
+            recommendedSpots = recommendedSpots,
+            focusedTripHighlight = focusedTripHighlight
         )
-
-        val fix = currentFix
-        if (fix != null && (fix.latitude != 0.0 || fix.longitude != 0.0)) {
-            if (!hasCenteredOnRealGps) {
-                hasCenteredOnRealGps = true
-                followBoatCamera = true
-                map.animateCamera(
-                    CameraUpdateFactory.newLatLngZoom(
-                        LatLng(fix.latitude, fix.longitude),
-                        COASTAL_DEFAULT_ZOOM
-                    ),
-                    850
-                )
-            } else if (followBoatCamera) {
-                val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
-                map.animateCamera(
-                    CameraUpdateFactory.newLatLngZoom(
-                        LatLng(fix.latitude, fix.longitude),
-                        targetZoom
-                    ),
-                    650
-                )
-            }
-        }
 
         val filteredWaypoints = filterWaypointsForMap(waypoints, activeFilter)
         val filteredZones = filterZonesForMap(marineZones, activeFilter)
@@ -708,6 +719,129 @@ fun MapLibreScreen(
                 return@setOnMarkerClickListener true
             }
             false
+        }
+    }
+
+    // Smooth camera position tracking on real GPS fixes (respecting North-Up or Heading-Up mode)
+    LaunchedEffect(
+        mapInstance,
+        currentFix?.latitude,
+        currentFix?.longitude,
+        followBoatCamera,
+        isHeadingUpCamera
+    ) {
+        val map = mapInstance ?: return@LaunchedEffect
+        val fix = currentFix ?: return@LaunchedEffect
+        if (fix.latitude == 0.0 && fix.longitude == 0.0) return@LaunchedEffect
+        val targetBearing = if (isHeadingUpCamera) boatHeadingDeg.toDouble() else 0.0
+
+        if (!hasCenteredOnRealGps) {
+            hasCenteredOnRealGps = true
+            followBoatCamera = true
+            lastAnimatedBearingDeg = targetBearing.toFloat()
+            lastHeadingAnimTimeMs = System.currentTimeMillis()
+            map.animateCamera(
+                CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder()
+                        .target(LatLng(fix.latitude, fix.longitude))
+                        .zoom(COASTAL_DEFAULT_ZOOM)
+                        .bearing(targetBearing)
+                        .build()
+                ),
+                850
+            )
+        } else if (followBoatCamera) {
+            val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+            lastAnimatedBearingDeg = targetBearing.toFloat()
+            lastHeadingAnimTimeMs = System.currentTimeMillis()
+            map.animateCamera(
+                CameraUpdateFactory.newCameraPosition(
+                    CameraPosition.Builder()
+                        .target(LatLng(fix.latitude, fix.longitude))
+                        .zoom(targetZoom)
+                        .bearing(targetBearing)
+                        .build()
+                ),
+                600
+            )
+        }
+    }
+
+    // Throttled smooth camera heading rotation when Heading-Up mode is active
+    LaunchedEffect(mapInstance, boatHeadingDeg, isHeadingUpCamera, followBoatCamera) {
+        if (!isHeadingUpCamera || !followBoatCamera) return@LaunchedEffect
+        val map = mapInstance ?: return@LaunchedEffect
+        val now = System.currentTimeMillis()
+        val rawDiff = ((boatHeadingDeg - lastAnimatedBearingDeg + 540f) % 360f) - 180f
+        if (abs(rawDiff) < 3.0f || now - lastHeadingAnimTimeMs < 320L) return@LaunchedEffect
+
+        val fix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+        val camTarget = fix?.let { LatLng(it.latitude, it.longitude) } ?: map.cameraPosition.target ?: return@LaunchedEffect
+        val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+        lastAnimatedBearingDeg = boatHeadingDeg
+        lastHeadingAnimTimeMs = now
+        map.animateCamera(
+            CameraUpdateFactory.newCameraPosition(
+                CameraPosition.Builder()
+                    .target(camTarget)
+                    .zoom(targetZoom)
+                    .bearing(boatHeadingDeg.toDouble())
+                    .build()
+            ),
+            280
+        )
+    }
+
+    // Focus camera onto a selected past fishing trip track or anchor spot
+    LaunchedEffect(mapInstance, focusedTripHighlight?.requestNonce, styleLoaded) {
+        val trip = focusedTripHighlight ?: return@LaunchedEffect
+        val map = mapInstance ?: return@LaunchedEffect
+        if (!styleLoaded) return@LaunchedEffect
+
+        followBoatCamera = false
+        hasCenteredOnRealGps = true
+        isHeadingUpCamera = false
+
+        val validPts = trip.trackPoints.filter { it.latitude != 0.0 || it.longitude != 0.0 }
+        if (validPts.size >= 2) {
+            val minLat = validPts.minOf { it.latitude }
+            val maxLat = validPts.maxOf { it.latitude }
+            val minLon = validPts.minOf { it.longitude }
+            val maxLon = validPts.maxOf { it.longitude }
+            if ((maxLat - minLat) > 0.0003 || (maxLon - minLon) > 0.0003) {
+                val boundsBuilder = LatLngBounds.Builder()
+                validPts.forEach { boundsBuilder.include(LatLng(it.latitude, it.longitude)) }
+                runCatching {
+                    map.animateCamera(
+                        CameraUpdateFactory.newLatLngBounds(boundsBuilder.build(), 120),
+                        750
+                    )
+                }.onFailure {
+                    map.animateCamera(
+                        CameraUpdateFactory.newLatLngZoom(
+                            LatLng(validPts.first().latitude, validPts.first().longitude),
+                            14.0
+                        ),
+                        750
+                    )
+                }
+            } else {
+                map.animateCamera(
+                    CameraUpdateFactory.newLatLngZoom(
+                        LatLng(validPts.first().latitude, validPts.first().longitude),
+                        14.2
+                    ),
+                    750
+                )
+            }
+        } else if (trip.latitude != 0.0 || trip.longitude != 0.0) {
+            map.animateCamera(
+                CameraUpdateFactory.newLatLngZoom(
+                    LatLng(trip.latitude, trip.longitude),
+                    13.8
+                ),
+                750
+            )
         }
     }
 
@@ -805,6 +939,7 @@ fun MapLibreScreen(
                 mapView.apply {
                     getMapAsync { map ->
                         mapInstance = map
+                        map.uiSettings.isCompassEnabled = false
                         @Suppress("DEPRECATION")
                         map.setPrefetchesTiles(true)
                         map.setPrefetchZoomDelta(4)
@@ -814,8 +949,9 @@ fun MapLibreScreen(
                             }
                         }
                         map.addOnCameraMoveListener {
+                            val cam = map.cameraPosition
+                            currentCameraBearing = cam.bearing
                             if (latestIsCrosshairActive) {
-                                val cam = map.cameraPosition
                                 val target = cam.target
                                 if (target != null) {
                                     crosshairCenter = target
@@ -824,8 +960,9 @@ fun MapLibreScreen(
                             }
                         }
                         map.addOnCameraIdleListener {
+                            val cam = map.cameraPosition
+                            currentCameraBearing = cam.bearing
                             if (latestIsCrosshairActive) {
-                                val cam = map.cameraPosition
                                 val target = cam.target
                                 if (target != null) {
                                     crosshairCenter = target
@@ -1187,37 +1324,124 @@ fun MapLibreScreen(
                         }
                     }
 
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                        shape = RoundedCornerShape(12.dp),
-                        tonalElevation = 3.dp,
-                        shadowElevation = 3.dp,
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            if (useLocalChartFile) {
-                                useLocalChartFile = false
-                                selectedLayerMode = MarineMapLayerMode.SATELLITE_MARINE
-                            } else {
-                                selectedLayerMode = when (selectedLayerMode) {
-                                    MarineMapLayerMode.SATELLITE_MARINE -> MarineMapLayerMode.OCEAN_BATHYMETRY
-                                    MarineMapLayerMode.OCEAN_BATHYMETRY -> MarineMapLayerMode.COAST_OSM
-                                    MarineMapLayerMode.COAST_OSM -> MarineMapLayerMode.SATELLITE_MARINE
-                                }
+                    Box {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                            shape = RoundedCornerShape(12.dp),
+                            tonalElevation = 3.dp,
+                            shadowElevation = 3.dp,
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showLayerMenu = true
+                            }
+                        ) {
+                            Text(
+                                text = if (useLocalChartFile && validActiveChartFile != null) {
+                                    "🗺️ خريطة محلية"
+                                } else {
+                                    "${selectedLayerMode.iconEmoji} ${selectedLayerMode.labelAr}"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+
+                        DropdownMenu(
+                            expanded = showLayerMenu,
+                            onDismissRequest = { showLayerMenu = false }
+                        ) {
+                            if (validActiveChartFile != null) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "🗺️ خريطة محلية (ملف أوفلاين)",
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (useLocalChartFile) {
+                                            Icon(Icons.Default.Check, contentDescription = null)
+                                        }
+                                    },
+                                    onClick = {
+                                        useLocalChartFile = true
+                                        showLayerMenu = false
+                                    }
+                                )
+                            }
+                            for (mode in MarineMapLayerMode.entries) {
+                                val selected = !useLocalChartFile && selectedLayerMode == mode
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = "${mode.iconEmoji} ${mode.labelAr}",
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (selected) {
+                                            Icon(Icons.Default.Check, contentDescription = null)
+                                        }
+                                    },
+                                    onClick = {
+                                        useLocalChartFile = false
+                                        selectedLayerMode = mode
+                                        showLayerMenu = false
+                                    }
+                                )
                             }
                         }
+                    }
+                }
+            }
+
+            // Focused Past Trip Track Banner
+            if (focusedTripHighlight != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 3.dp,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(
-                            text = if (useLocalChartFile && validActiveChartFile != null) {
-                                "🗺️ خريطة محلية"
-                            } else {
-                                "${selectedLayerMode.iconEmoji} ${selectedLayerMode.labelAr}"
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = "عرض مسار رحلة سابقة",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = focusedTripHighlight.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                        Button(
+                            onClick = {
+                                onClearFocusedTrip()
+                                followBoatCamera = true
                             },
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                        )
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.defaultMinSize(minHeight = 36.dp)
+                        ) {
+                            Text("إخفاء / للقارب", fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -1523,20 +1747,85 @@ fun MapLibreScreen(
                     SmallFloatingActionButton(
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            followBoatCamera = true
+                            val map = mapInstance ?: return@SmallFloatingActionButton
                             val fix = currentFix
                             val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
                             val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
-                            mapInstance?.animateCamera(
-                                CameraUpdateFactory.newLatLngZoom(LatLng(targetLat, targetLon), COASTAL_DEFAULT_ZOOM),
-                                650
-                            )
+                            val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+                            if (followBoatCamera) {
+                                val nextHeadingUp = !isHeadingUpCamera
+                                isHeadingUpCamera = nextHeadingUp
+                                val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
+                                lastAnimatedBearingDeg = targetBearing.toFloat()
+                                lastHeadingAnimTimeMs = System.currentTimeMillis()
+                                map.animateCamera(
+                                    CameraUpdateFactory.newCameraPosition(
+                                        CameraPosition.Builder()
+                                            .target(LatLng(targetLat, targetLon))
+                                            .zoom(targetZoom)
+                                            .bearing(targetBearing)
+                                            .build()
+                                    ),
+                                    550
+                                )
+                            } else {
+                                followBoatCamera = true
+                                val targetBearing = if (isHeadingUpCamera) boatHeadingDeg.toDouble() else 0.0
+                                lastAnimatedBearingDeg = targetBearing.toFloat()
+                                lastHeadingAnimTimeMs = System.currentTimeMillis()
+                                map.animateCamera(
+                                    CameraUpdateFactory.newCameraPosition(
+                                        CameraPosition.Builder()
+                                            .target(LatLng(targetLat, targetLon))
+                                            .zoom(targetZoom)
+                                            .bearing(targetBearing)
+                                            .build()
+                                    ),
+                                    600
+                                )
+                            }
                         },
                         containerColor = if (followBoatCamera) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                         contentColor = if (followBoatCamera) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                     ) {
                         Icon(imageVector = BaharIcons.MyLocationTarget, contentDescription = "تحديد موقع القارب")
+                    }
+
+                    SmallFloatingActionButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            val map = mapInstance ?: return@SmallFloatingActionButton
+                            val nextHeadingUp = !isHeadingUpCamera
+                            isHeadingUpCamera = nextHeadingUp
+                            followBoatCamera = true
+                            val fix = currentFix
+                            val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
+                            val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
+                            val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+                            val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
+                            lastAnimatedBearingDeg = targetBearing.toFloat()
+                            lastHeadingAnimTimeMs = System.currentTimeMillis()
+                            map.animateCamera(
+                                CameraUpdateFactory.newCameraPosition(
+                                    CameraPosition.Builder()
+                                        .target(LatLng(targetLat, targetLon))
+                                        .zoom(targetZoom)
+                                        .bearing(targetBearing)
+                                        .build()
+                                ),
+                                550
+                            )
+                        },
+                        containerColor = if (isHeadingUpCamera) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface,
+                        contentColor = if (isHeadingUpCamera) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                    ) {
+                        Icon(
+                            imageVector = BaharIcons.CompassExplore,
+                            contentDescription = if (isHeadingUpCamera) "توجيه الشمال للأعلى" else "توجيه الخريطة مع القارب",
+                            modifier = Modifier.rotate(-currentCameraBearing.toFloat())
+                        )
                     }
 
                     ExtendedFloatingActionButton(
@@ -1658,37 +1947,112 @@ fun MapLibreScreen(
                         )
                     }
 
-                    SmallFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            followBoatCamera = true
-                            val fix = currentFix
-                            val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
-                            val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
-                            mapInstance?.animateCamera(
-                                CameraUpdateFactory.newLatLngZoom(
-                                    LatLng(targetLat, targetLon),
-                                    COASTAL_DEFAULT_ZOOM
-                                ),
-                                650
-                            )
-                        },
-                        containerColor = if (followBoatCamera) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        },
-                        contentColor = if (followBoatCamera) {
-                            MaterialTheme.colorScheme.onPrimaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.onSurface
-                        },
-                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = BaharIcons.MyLocationTarget,
-                            contentDescription = "تحديد موقع القارب"
-                        )
+                        SmallFloatingActionButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val map = mapInstance ?: return@SmallFloatingActionButton
+                                val fix = currentFix
+                                val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
+                                val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
+                                val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+                                if (followBoatCamera) {
+                                    val nextHeadingUp = !isHeadingUpCamera
+                                    isHeadingUpCamera = nextHeadingUp
+                                    val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
+                                    lastAnimatedBearingDeg = targetBearing.toFloat()
+                                    lastHeadingAnimTimeMs = System.currentTimeMillis()
+                                    map.animateCamera(
+                                        CameraUpdateFactory.newCameraPosition(
+                                            CameraPosition.Builder()
+                                                .target(LatLng(targetLat, targetLon))
+                                                .zoom(targetZoom)
+                                                .bearing(targetBearing)
+                                                .build()
+                                        ),
+                                        550
+                                    )
+                                } else {
+                                    followBoatCamera = true
+                                    val targetBearing = if (isHeadingUpCamera) boatHeadingDeg.toDouble() else 0.0
+                                    lastAnimatedBearingDeg = targetBearing.toFloat()
+                                    lastHeadingAnimTimeMs = System.currentTimeMillis()
+                                    map.animateCamera(
+                                        CameraUpdateFactory.newCameraPosition(
+                                            CameraPosition.Builder()
+                                                .target(LatLng(targetLat, targetLon))
+                                                .zoom(targetZoom)
+                                                .bearing(targetBearing)
+                                                .build()
+                                        ),
+                                        600
+                                    )
+                                }
+                            },
+                            containerColor = if (followBoatCamera) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            contentColor = if (followBoatCamera) {
+                                MaterialTheme.colorScheme.onPrimaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = BaharIcons.MyLocationTarget,
+                                contentDescription = "تحديد موقع القارب"
+                            )
+                        }
+
+                        SmallFloatingActionButton(
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                val map = mapInstance ?: return@SmallFloatingActionButton
+                                val nextHeadingUp = !isHeadingUpCamera
+                                isHeadingUpCamera = nextHeadingUp
+                                followBoatCamera = true
+                                val fix = currentFix
+                                val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
+                                val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
+                                val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+                                val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
+                                lastAnimatedBearingDeg = targetBearing.toFloat()
+                                lastHeadingAnimTimeMs = System.currentTimeMillis()
+                                map.animateCamera(
+                                    CameraUpdateFactory.newCameraPosition(
+                                        CameraPosition.Builder()
+                                            .target(LatLng(targetLat, targetLon))
+                                            .zoom(targetZoom)
+                                            .bearing(targetBearing)
+                                            .build()
+                                    ),
+                                    550
+                                )
+                            },
+                            containerColor = if (isHeadingUpCamera) {
+                                MaterialTheme.colorScheme.tertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            contentColor = if (isHeadingUpCamera) {
+                                MaterialTheme.colorScheme.onTertiaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.onSurface
+                            },
+                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
+                        ) {
+                            Icon(
+                                imageVector = BaharIcons.CompassExplore,
+                                contentDescription = if (isHeadingUpCamera) "توجيه الشمال للأعلى" else "توجيه الخريطة مع القارب",
+                                modifier = Modifier.rotate(-currentCameraBearing.toFloat())
+                            )
+                        }
                     }
 
                     ExtendedFloatingActionButton(
@@ -2400,6 +2764,38 @@ private fun ensureMarineOverlayLayers(style: Style) {
         )
     }
 
+    if (style.getSource("bahar_focused_track_src") == null) {
+        style.addSource(GeoJsonSource("bahar_focused_track_src", emptyFeatureCollection()))
+        style.addLayer(
+            LineLayer("bahar_focused_track_glow", "bahar_focused_track_src").withProperties(
+                PropertyFactory.lineColor("#0F172A"),
+                PropertyFactory.lineWidth(8.5f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+        style.addLayer(
+            LineLayer("bahar_focused_track_line", "bahar_focused_track_src").withProperties(
+                PropertyFactory.lineColor("#FACC15"),
+                PropertyFactory.lineWidth(4.8f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+    }
+
+    if (style.getSource("bahar_focused_pin_src") == null) {
+        style.addSource(GeoJsonSource("bahar_focused_pin_src", emptyFeatureCollection()))
+        style.addLayer(
+            CircleLayer("bahar_focused_pin_circle", "bahar_focused_pin_src").withProperties(
+                PropertyFactory.circleColor("#FACC15"),
+                PropertyFactory.circleRadius(8.0f),
+                PropertyFactory.circleStrokeColor("#0F172A"),
+                PropertyFactory.circleStrokeWidth(2.6f)
+            )
+        )
+    }
+
     if (style.getSource("bahar_route_src") == null) {
         style.addSource(GeoJsonSource("bahar_route_src", emptyFeatureCollection()))
         style.addLayer(
@@ -2425,22 +2821,32 @@ private fun ensureMarineOverlayLayers(style: Style) {
         )
     }
 
+    if (style.getImage("bahar_boat_arrow") == null) {
+        style.addImage("bahar_boat_arrow", createBoatNavigationArrowBitmap())
+    }
     if (style.getSource("bahar_boat_src") == null) {
         style.addSource(GeoJsonSource("bahar_boat_src", emptyFeatureCollection()))
         style.addLayer(
-            LineLayer("bahar_boat_heading_line", "bahar_boat_src").withProperties(
-                PropertyFactory.lineColor("#FACC15"),
-                PropertyFactory.lineWidth(3.6f),
-                PropertyFactory.lineCap(Property.LINE_CAP_ROUND)
-            )
+            LineLayer("bahar_boat_heading_line", "bahar_boat_src")
+                .withFilter(Expression.eq(Expression.get("kind"), Expression.literal("heading_line")))
+                .withProperties(
+                    PropertyFactory.lineColor("#FACC15"),
+                    PropertyFactory.lineWidth(3.4f),
+                    PropertyFactory.lineCap(Property.LINE_CAP_ROUND)
+                )
         )
         style.addLayer(
-            CircleLayer("bahar_boat_dot", "bahar_boat_src").withProperties(
-                PropertyFactory.circleColor("#F59E0B"),
-                PropertyFactory.circleRadius(8.5f),
-                PropertyFactory.circleStrokeColor("#FFFFFF"),
-                PropertyFactory.circleStrokeWidth(2.5f)
-            )
+            SymbolLayer("bahar_boat_arrow_layer", "bahar_boat_src")
+                .withFilter(Expression.eq(Expression.get("kind"), Expression.literal("boat")))
+                .withProperties(
+                    PropertyFactory.iconImage("bahar_boat_arrow"),
+                    PropertyFactory.iconSize(0.88f),
+                    PropertyFactory.iconAllowOverlap(true),
+                    PropertyFactory.iconIgnorePlacement(true),
+                    PropertyFactory.iconRotationAlignment(Property.ICON_ROTATION_ALIGNMENT_MAP),
+                    PropertyFactory.iconPitchAlignment(Property.ICON_PITCH_ALIGNMENT_MAP),
+                    PropertyFactory.iconRotate(Expression.get("bearing"))
+                )
         )
     }
 
@@ -2458,7 +2864,8 @@ private fun updateMarineGeoJsonSources(
     signalSpots: List<SignalSpotEntity>,
     trackPoints: List<TrackPointEntity>,
     activeRouteState: ActiveRouteState,
-    recommendedSpots: List<RecommendedFishingSpot>
+    recommendedSpots: List<RecommendedFishingSpot>,
+    focusedTripHighlight: FocusedTripHighlight?
 ) {
     val visibleZones = filterZonesForMap(marineZones, filter)
     val visibleWaypoints = filterWaypointsForMap(waypoints, filter)
@@ -2572,6 +2979,59 @@ private fun updateMarineGeoJsonSources(
     (style.getSource("bahar_tracks_src") as? GeoJsonSource)
         ?.setGeoJson(wrapFeatures(trackFeatures))
 
+    val focusedTrackFeatures = mutableListOf<JSONObject>()
+    val focusedPinFeatures = mutableListOf<JSONObject>()
+    if (focusedTripHighlight != null) {
+        val validPts = focusedTripHighlight.trackPoints.filter { it.latitude != 0.0 || it.longitude != 0.0 }
+        if (validPts.size >= 2) {
+            val coords = JSONArray()
+            for (p in validPts) {
+                coords.put(JSONArray().put(p.longitude).put(p.latitude))
+            }
+            focusedTrackFeatures.add(
+                JSONObject().apply {
+                    put("type", "Feature")
+                    put("geometry", JSONObject().apply {
+                        put("type", "LineString")
+                        put("coordinates", coords)
+                    })
+                }
+            )
+            focusedPinFeatures.add(
+                JSONObject().apply {
+                    put("type", "Feature")
+                    put("geometry", JSONObject().apply {
+                        put("type", "Point")
+                        put("coordinates", JSONArray().put(validPts.first().longitude).put(validPts.first().latitude))
+                    })
+                }
+            )
+            focusedPinFeatures.add(
+                JSONObject().apply {
+                    put("type", "Feature")
+                    put("geometry", JSONObject().apply {
+                        put("type", "Point")
+                        put("coordinates", JSONArray().put(validPts.last().longitude).put(validPts.last().latitude))
+                    })
+                }
+            )
+        } else if (focusedTripHighlight.latitude != 0.0 || focusedTripHighlight.longitude != 0.0) {
+            focusedPinFeatures.add(
+                JSONObject().apply {
+                    put("type", "Feature")
+                    put("geometry", JSONObject().apply {
+                        put("type", "Point")
+                        put("coordinates", JSONArray().put(focusedTripHighlight.longitude).put(focusedTripHighlight.latitude))
+                    })
+                }
+            )
+        }
+    }
+    (style.getSource("bahar_focused_track_src") as? GeoJsonSource)
+        ?.setGeoJson(wrapFeatures(focusedTrackFeatures))
+    (style.getSource("bahar_focused_pin_src") as? GeoJsonSource)
+        ?.setGeoJson(wrapFeatures(focusedPinFeatures))
+
     // Dashed active route line from boat position through remaining waypoints
     val remainingTargets = activeRouteState.remainingWaypoints
     val routeFeatures = mutableListOf<JSONObject>()
@@ -2612,7 +3072,7 @@ private fun updateMarineGeoJsonSources(
     (style.getSource("bahar_route_targets_src") as? GeoJsonSource)
         ?.setGeoJson(wrapFeatures(routeTargetFeatures))
 
-    // Live boat dot + 1 NM (1852 m) heading vector line ahead of the bow
+    // Live boat navigation arrowhead (rotates with heading) + 1 NM (1852 m) heading vector line ahead of the bow
     val boatFeatures = if (currentFix != null && (currentFix.latitude != 0.0 || currentFix.longitude != 0.0)) {
         val (aheadLat, aheadLon) = MarineNavigationMath.projectPoint(
             lat = currentFix.latitude,
@@ -2623,6 +3083,10 @@ private fun updateMarineGeoJsonSources(
         listOf(
             JSONObject().apply {
                 put("type", "Feature")
+                put("properties", JSONObject().apply {
+                    put("kind", "boat")
+                    put("bearing", boatHeadingDeg.toDouble())
+                })
                 put("geometry", JSONObject().apply {
                     put("type", "Point")
                     put("coordinates", JSONArray().put(currentFix.longitude).put(currentFix.latitude))
@@ -2630,6 +3094,9 @@ private fun updateMarineGeoJsonSources(
             },
             JSONObject().apply {
                 put("type", "Feature")
+                put("properties", JSONObject().apply {
+                    put("kind", "heading_line")
+                })
                 put("geometry", JSONObject().apply {
                     put("type", "LineString")
                     put("coordinates", JSONArray()
@@ -2868,4 +3335,60 @@ private fun createShoalMarkerBitmap(): Bitmap {
     return bmp
 }
 
+private fun createBoatNavigationArrowBitmap(): Bitmap {
+    val size = 88
+    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    val canvas = Canvas(bmp)
+    val cx = size / 2f
 
+    // Crisp marine navigation arrowhead pointing North (0 deg)
+    val arrowPath = AndroidPath().apply {
+        moveTo(cx, 8f)           // Bow tip
+        lineTo(cx + 26f, 74f)    // Starboard stern wing
+        lineTo(cx, 58f)          // Center stern notch
+        lineTo(cx - 26f, 74f)    // Port stern wing
+        close()
+    }
+
+    // Outer white halo for dark satellite/ocean backgrounds
+    val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 9.5f
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    canvas.drawPath(arrowPath, haloPaint)
+
+    // Dark slate outline for bright Magellan daylight backgrounds
+    val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.parseColor("#0F172A")
+        style = Paint.Style.STROKE
+        strokeWidth = 4.6f
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    canvas.drawPath(arrowPath, borderPaint)
+
+    // Vibrant orange-red fill
+    val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.parseColor("#EF4444")
+        style = Paint.Style.FILL
+    }
+    canvas.drawPath(arrowPath, fillPaint)
+
+    // Port-side amber highlight facet for crisp plotter readability
+    val leftFacet = AndroidPath().apply {
+        moveTo(cx, 12f)
+        lineTo(cx, 56f)
+        lineTo(cx - 22f, 70f)
+        close()
+    }
+    val facetPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.parseColor("#F97316")
+        style = Paint.Style.FILL
+    }
+    canvas.drawPath(leftFacet, facetPaint)
+
+    return bmp
+}

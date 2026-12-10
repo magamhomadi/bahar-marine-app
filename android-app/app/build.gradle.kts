@@ -46,6 +46,18 @@ android {
             "APP_RELEASE_URL",
             "\"https://firestore.googleapis.com/v1/projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/releases/latest\""
         )
+
+        buildConfigField(
+            "String",
+            "FIRESTORE_COMMIT_URL",
+            "\"https://firestore.googleapis.com/v1/projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents:commit\""
+        )
+
+        buildConfigField(
+            "String",
+            "FIRESTORE_SUBSCRIBERS_DOC_PREFIX",
+            "\"projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/subscribers\""
+        )
     }
 
     signingConfigs {

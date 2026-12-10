@@ -62,7 +62,7 @@ class MarineConverters {
         FishingLogEntity::class,
         SignalSpotEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(MarineConverters::class)
@@ -118,6 +118,14 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `fishing_logs` ADD COLUMN `trackId` INTEGER")
+                db.execSQL("ALTER TABLE `fishing_logs` ADD COLUMN `durationMs` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `fishing_logs` ADD COLUMN `distanceMeters` REAL NOT NULL DEFAULT 0.0")
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -125,7 +133,15 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "bahar_offline_nav.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addCallback(object : Callback() {
+                        override fun onConfigure(db: SupportSQLiteDatabase) {
+                            super.onConfigure(db)
+                            if (!db.isReadOnly) {
+                                runCatching { db.execSQL("PRAGMA encoding = 'UTF-8'") }
+                            }
+                        }
+                    })
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

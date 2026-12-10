@@ -113,7 +113,14 @@ fun MarineInfoBar(
         )
     }
 
-    val windWaveDisplay = "${"%.0f".format(weatherCache.summaryWindKnots)}ع · ${"%.1f".format(weatherCache.summaryWaveMeters)}م"
+    val activeWindKnots = remember(weatherCache) { weatherCache.activeWindKnots() }
+    val activeWaveMeters = remember(weatherCache) { weatherCache.activeWaveMeters() }
+    val isWeatherHazardNow = activeWindKnots > 18.0 || activeWaveMeters > 1.5
+    val windWaveDisplay = if (isWeatherHazardNow) {
+        "⚠️ ${"%.0f".format(activeWindKnots)}ع · ${"%.1f".format(activeWaveMeters)}م"
+    } else {
+        "${"%.0f".format(activeWindKnots)}ع · ${"%.1f".format(activeWaveMeters)}م"
+    }
 
     Surface(
         modifier = modifier
@@ -184,9 +191,9 @@ fun MarineInfoBar(
             VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
 
             MetricChip(
-                label = "الرياح والموج",
+                label = if (isWeatherHazardNow) "تحذير طقس!" else "الرياح والموج",
                 value = windWaveDisplay,
-                valueColor = MaterialTheme.colorScheme.secondary,
+                valueColor = if (isWeatherHazardNow) Color(0xFFDC2626) else MaterialTheme.colorScheme.secondary,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                     onOpenForecastDialog()
@@ -243,25 +250,54 @@ fun MarineInfoBar(
 
                     if (weatherCache.hours48.isEmpty()) {
                         Text(
-                            text = "الرياح الحالية: ${"%.1f".format(weatherCache.summaryWindKnots)} عقدة (${weatherCache.summaryWindDirAr}) · الموج: ${"%.1f".format(weatherCache.summaryWaveMeters)} متر",
+                            text = "الرياح: ${"%.1f".format(activeWindKnots)} عقدة (${weatherCache.activeWindDirAr()}) · الموج: ${"%.1f".format(activeWaveMeters)} م (${weatherCache.activeWaveDirAr()}) · الحرارة: ${"%.1f".format(weatherCache.activeTempC())}°م · الرؤية: ${weatherCache.activeVisibilityLabelAr()}",
                             style = MaterialTheme.typography.bodySmall
                         )
                     } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             weatherCache.hours48.filterIndexed { idx, _ -> idx % 3 == 0 }.forEach { hour ->
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "${hour.timeLabel} (${hour.tidePhaseLabel})",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            if (hour.isMarineHazard) {
+                                                Surface(
+                                                    color = Color(0xFFDC2626),
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = "تحذير",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = Color.White,
+                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Text(
+                                            text = "حرارة ${"%.0f".format(hour.temperatureC)}°م · ${hour.visibilityLabelAr}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (hour.hasFog) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
                                     Text(
-                                        text = "${hour.timeLabel} (${hour.tidePhaseLabel})",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
-                                    Text(
-                                        text = "${"%.0f".format(hour.windKnots)} عقدة ${hour.windDirectionLabel} · ${"%.1f".format(hour.waveHeightMeters)}م",
+                                        text = "${"%.0f".format(hour.windKnots)}ع ${hour.windDirectionLabel} · ${"%.1f".format(hour.waveHeightMeters)}م ${hour.waveDirectionLabel}",
                                         fontFamily = FontFamily.Monospace,
-                                        style = MaterialTheme.typography.bodySmall
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (hour.isMarineHazard) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurface,
+                                        fontWeight = if (hour.isMarineHazard) FontWeight.Bold else FontWeight.Normal
                                     )
                                 }
                             }
