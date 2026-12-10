@@ -135,8 +135,8 @@ abstract class AppDatabase : RoomDatabase() {
                 )
                     .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .addCallback(object : Callback() {
-                        override fun onConfigure(db: SupportSQLiteDatabase) {
-                            super.onConfigure(db)
+                        override fun onCreate(db: SupportSQLiteDatabase) {
+                            super.onCreate(db)
                             if (!db.isReadOnly) {
                                 runCatching { db.execSQL("PRAGMA encoding = 'UTF-8'") }
                             }
