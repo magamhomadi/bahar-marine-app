@@ -20,13 +20,13 @@ android {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
         }
 
-        val activationSecret = System.getenv("ACTIVATION_SECRET")
-            ?: (project.findProperty("ACTIVATION_SECRET") as String?)
+        val activationSecret = System.getenv("ACTIVATION_SECRET")?.takeIf { it.isNotBlank() }
+            ?: (project.findProperty("ACTIVATION_SECRET") as String?)?.takeIf { it.isNotBlank() }
             ?: "BAHAR-PRO-OFFLINE-2026-SECRET"
         buildConfigField("String", "ACTIVATION_SECRET", "\"$activationSecret\"")
 
-        val supportWhatsapp = System.getenv("SUPPORT_WHATSAPP_PHONE")
-            ?: (project.findProperty("SUPPORT_WHATSAPP_PHONE") as String?)
+        val supportWhatsapp = System.getenv("SUPPORT_WHATSAPP_PHONE")?.takeIf { it.isNotBlank() }
+            ?: (project.findProperty("SUPPORT_WHATSAPP_PHONE") as String?)?.takeIf { it.isNotBlank() }
             ?: "966500000000"
         buildConfigField("String", "SUPPORT_WHATSAPP_PHONE", "\"$supportWhatsapp\"")
 

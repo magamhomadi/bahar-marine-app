@@ -27,12 +27,14 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.bahar.navigation.BuildConfig
+import com.bahar.navigation.license.ActivationCrypto
 
 @Composable
 fun UpgradeGateDialog(
@@ -45,6 +47,26 @@ fun UpgradeGateDialog(
     var activationInput by remember { mutableStateOf("") }
     var feedbackMessage by remember { mutableStateOf<String?>(null) }
     var isError by remember { mutableStateOf(false) }
+
+    fun pasteFromClipboard() {
+        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clip = clipboard?.primaryClip
+        if (clip != null && clip.itemCount > 0) {
+            val pastedRaw = clip.getItemAt(0)?.text?.toString().orEmpty()
+            val cleaned = ActivationCrypto.cleanActivationKey(pastedRaw)
+            if (cleaned.isNotBlank()) {
+                activationInput = cleaned
+                feedbackMessage = "تم لصق كود التفعيل وتنظيفه من الحافظة"
+                isError = false
+            } else {
+                feedbackMessage = "الحافظة لا تحتوي على نص صالح"
+                isError = true
+            }
+        } else {
+            feedbackMessage = "الحافظة فارغة"
+            isError = true
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -81,7 +103,7 @@ fun UpgradeGateDialog(
                             val clipboard =
                                 context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                             clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId))
-                            feedbackMessage = "تم نسخ معرّف الجهاز"
+                            feedbackMessage = "تم نسخ معرّف الجهاز إلى الحافظة"
                             isError = false
                         },
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
@@ -112,13 +134,39 @@ fun UpgradeGateDialog(
                     }
                 }
 
-                OutlinedTextField(
-                    value = activationInput,
-                    onValueChange = { activationInput = it.uppercase() },
-                    label = { Text("أدخل كود التفعيل الأوفلاين (BHR1-...)") },
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "كود التفعيل الأوفلاين:",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        TextButton(
+                            onClick = { pasteFromClipboard() },
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                        ) {
+                            Text("لصق من الحافظة", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = activationInput,
+                        onValueChange = { input ->
+                            activationInput = ActivationCrypto.cleanActivationKey(input)
+                        },
+                        label = { Text("BHR1-...") },
+                        placeholder = { Text("الصق كود التفعيل هنا") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 feedbackMessage?.let { msg ->
                     Text(
@@ -133,7 +181,13 @@ fun UpgradeGateDialog(
         confirmButton = {
             Button(
                 onClick = {
-                    val (ok, err) = onActivateOfflineKey(activationInput)
+                    val cleanKey = ActivationCrypto.cleanActivationKey(activationInput)
+                    if (cleanKey.isBlank()) {
+                        isError = true
+                        feedbackMessage = "يرجى إدخال أو لصق كود التفعيل"
+                        return@Button
+                    }
+                    val (ok, err) = onActivateOfflineKey(cleanKey)
                     if (ok) {
                         isError = false
                         feedbackMessage = "تم التفعيل بنجاح! جميع المزايا مفتوحة الآن."

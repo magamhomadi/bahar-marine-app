@@ -587,12 +587,13 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         private const val KEY_FIRST_RUN_SEEN = "first_run_prompt_seen"
 
         const val OPENFREEMAP_LIBERTY_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
+        const val OPENFREEMAP_FIORD_STYLE_URL = "https://tiles.openfreemap.org/styles/fiord"
 
-        private const val AUTO_RADIUS_METERS = 35_000.0
+        private const val AUTO_RADIUS_METERS = 40_000.0
         private const val RECACHE_THRESHOLD_METERS = 20_000.0
         private const val MIN_AUTO_ZOOM = 8.0
         private const val MAX_AUTO_ZOOM = 13.0
-        private const val MAX_TILES_PER_DOWNLOAD = 1_500L
+        private const val MAX_TILES_PER_DOWNLOAD = 2_500L
         private const val MIN_VALID_CACHE_BYTES = 50_000L
 
         private const val INITIAL_STALL_TIMEOUT_MS = 22_000L

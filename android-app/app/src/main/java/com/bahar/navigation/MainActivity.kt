@@ -1261,7 +1261,7 @@ private fun BaharRootApp(
                             modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp)
                         ) {
                             Icon(
-                                imageVector = Icons.Default.Share,
+                                imageVector = BaharIcons.Share,
                                 contentDescription = "مشاركة الخريطة والنقاط",
                                 modifier = Modifier.size(15.dp)
                             )
@@ -1457,7 +1457,7 @@ private fun BaharRootApp(
 
                         NavigationDrawerItem(
                             label = { Text("مشاركة الخريطة والنقاط") },
-                            icon = { Icon(Icons.Default.Share, contentDescription = null) },
+                            icon = { Icon(BaharIcons.Share, contentDescription = null) },
                             selected = false,
                             onClick = {
                                 scope.launch { drawerState.close() }
@@ -1708,7 +1708,7 @@ private fun BaharRootApp(
                                     }
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Share,
+                                        imageVector = BaharIcons.Share,
                                         contentDescription = "مشاركة الخريطة والنقاط"
                                     )
                                 }
@@ -2045,7 +2045,7 @@ private fun BaharRootApp(
                                         .defaultMinSize(minHeight = 48.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Default.Share,
+                                        imageVector = BaharIcons.Share,
                                         contentDescription = null
                                     )
                                     Spacer(modifier = Modifier.width(6.dp))

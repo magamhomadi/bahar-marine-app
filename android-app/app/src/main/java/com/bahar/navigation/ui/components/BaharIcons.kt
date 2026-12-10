@@ -321,6 +321,8 @@ object BaharIcons {
         }.build()
     }
 
+    val Share: ImageVector get() = SharePoint
+
     val SharePoint: ImageVector by lazy {
         ImageVector.Builder(
             name = "BaharShare",

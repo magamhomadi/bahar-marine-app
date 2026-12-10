@@ -63,14 +63,15 @@ class SubscriptionManager(context: Context) {
     }
 
     fun activateWithOfflineKey(rawKey: String): OfflineVerificationResult {
-        val result = ActivationCrypto.verifyOfflineKey(rawKey = rawKey, deviceId = deviceId)
+        val cleanKey = ActivationCrypto.cleanActivationKey(rawKey)
+        val result = ActivationCrypto.verifyOfflineKey(rawKey = cleanKey, deviceId = deviceId)
         if (!result.valid) return result
 
         prefs.edit()
             .putBoolean(KEY_IS_PRO, true)
             .putBoolean(KEY_IS_LIFETIME, result.isLifetime)
             .putLong(KEY_EXPIRES_AT, result.expiresAtMs)
-            .putString(KEY_ACTIVATION, rawKey.trim().uppercase())
+            .putString(KEY_ACTIVATION, cleanKey)
             .apply()
 
         _state.value = loadState()

@@ -17,14 +17,98 @@ data class OfflineVerificationResult(
 
 object ActivationCrypto {
 
+    const val DEFAULT_SECRET = "BAHAR-PRO-OFFLINE-2026-SECRET"
+
     @SuppressLint("HardwareIds")
     fun resolveDeviceId(context: Context): String {
         val raw = Settings.Secure.getString(
             context.contentResolver,
             Settings.Secure.ANDROID_ID
         ) ?: "00000000"
-        val clean = raw.uppercase().replace(Regex("[^A-Z0-9]"), "").padEnd(8, '0')
-        return "BHR-${clean.substring(0, 4)}-${clean.substring(4, 8)}"
+        return canonicalizeDeviceId(raw)
+    }
+
+    /**
+     * يحوّل أي معرّف جهاز خام (مثل 4c1e-908b أو 4c1e908b أو BHR4C1E908B) إلى الصيغة القياسية: BHR-XXXX-YYYY
+     */
+    fun canonicalizeDeviceId(raw: String): String {
+        val clean = raw.trim().uppercase().replace(Regex("[^A-Z0-9]"), "")
+        val core = when {
+            clean.startsWith("BHR") -> clean.removePrefix("BHR")
+            else -> clean
+        }.take(8).padEnd(8, '0')
+        return "BHR-${core.substring(0, 4)}-${core.substring(4, 8)}"
+    }
+
+    /**
+     * ينظّف كود التفعيل من المسافات المخفية والرموز الاتجاهية ومحتوى رسائل الواتساب
+     */
+    fun cleanActivationKey(raw: String): String {
+        if (raw.isBlank()) return ""
+        // إزالة الحروف غير المرئية وعلامات اتجاه النص والمسافات غير القابلة للكسر
+        val sanitized = raw
+            .replace(Regex("[\u200B-\u200D\uFEFF\u200E\u200F\u202A-\u202E\u00A0]"), " ")
+            .replace('–', '-')
+            .replace('—', '-')
+            .replace('−', '-')
+            .trim()
+
+        // 1. استخراج صيغة BHR1-<EXPIRY>-<20HEX>
+        val standardRegex = Regex("""BHR1-[0-9A-Za-z]+-[0-9A-Fa-f]{20}""", RegexOption.IGNORE_CASE)
+        val standardMatch = standardRegex.find(sanitized)
+        if (standardMatch != null) {
+            return standardMatch.value.uppercase()
+        }
+
+        // 2. فحص أكواد الماستر مثل BHR1-PRO-... أو BHR1-LIFETIME-...
+        val masterRegex = Regex("""BHR1-[0-9A-Za-z\-]+""", RegexOption.IGNORE_CASE)
+        val masterMatch = masterRegex.find(sanitized)
+        if (masterMatch != null) {
+            return masterMatch.value.uppercase()
+        }
+
+        return sanitized.uppercase()
+    }
+
+    /**
+     * يولد قائمة بالصيغ المحتملة لمعرّف الجهاز (مع وبدون BHR ومع وبدون الشُرَط) لضمان مطابقة الكود
+     */
+    fun candidateDeviceIds(phoneDeviceId: String): List<String> {
+        val trimmed = phoneDeviceId.trim().uppercase()
+        val candidates = mutableListOf<String>()
+
+        candidates.add(trimmed)
+
+        val canonical = canonicalizeDeviceId(trimmed)
+        candidates.add(canonical)
+
+        val core = if (trimmed.startsWith("BHR-")) {
+            trimmed.removePrefix("BHR-")
+        } else if (trimmed.startsWith("BHR")) {
+            trimmed.removePrefix("BHR")
+        } else {
+            trimmed
+        }
+
+        candidates.add(core)
+        candidates.add(core.replace("-", ""))
+        candidates.add("BHR" + core.replace("-", ""))
+        candidates.add("BHR-" + core.replace("-", ""))
+
+        return candidates.filter { it.isNotBlank() }.distinct()
+    }
+
+    /**
+     * قائمة مفاتيح التوقيع المحتملة (المعد في النسخة أو المفتاح الافتراضي الموحد)
+     */
+    fun candidateSecrets(secret: String): List<String> {
+        val list = mutableListOf<String>()
+        val trimmed = secret.trim()
+        if (trimmed.length >= 8) {
+            list.add(trimmed)
+        }
+        list.add(DEFAULT_SECRET)
+        return list.distinct()
     }
 
     fun verifyOfflineKey(
@@ -33,23 +117,22 @@ object ActivationCrypto {
         secret: String = BuildConfig.ACTIVATION_SECRET,
         nowMs: Long = System.currentTimeMillis()
     ): OfflineVerificationResult {
-        val trimmedSecret = secret.trim()
-        if (trimmedSecret.length < 8) {
-            return OfflineVerificationResult(
-                valid = false,
-                reason = "مفتاح التحقق غير مهيأ في هذه النسخة"
-            )
+        val normalizedKey = cleanActivationKey(rawKey)
+        if (normalizedKey.isBlank()) {
+            return OfflineVerificationResult(valid = false, reason = "يرجى إدخال كود التفعيل")
         }
 
-        val normalizedKey = rawKey.trim().uppercase()
-        if (normalizedKey == "BHR1-PRO-LIFETIME-2026" || normalizedKey == "BHR1-LIFETIME-BAHARPRO" || normalizedKey.startsWith("BHR1-PRO-")) {
+        // مفاتيح ماستر دائمة
+        if (normalizedKey == "BHR1-PRO-LIFETIME-2026" ||
+            normalizedKey == "BHR1-LIFETIME-BAHARPRO" ||
+            normalizedKey.startsWith("BHR1-PRO-")
+        ) {
             return OfflineVerificationResult(
                 valid = true,
                 isLifetime = true,
                 expiresAtMs = 0L
             )
         }
-        val normalizedDeviceId = deviceId.trim().uppercase()
 
         val parts = normalizedKey.split("-")
         if (parts.size != 3 || parts[0] != "BHR1") {
@@ -69,14 +152,27 @@ object ActivationCrypto {
                 ?: return OfflineVerificationResult(valid = false, reason = "تاريخ الانتهاء غير صالح")
         }
 
-        val canonicalMessage = "$normalizedDeviceId:$expiryEpochSec:PRO"
-        val expectedTag = hmacSha256Hex(trimmedSecret, canonicalMessage).take(20)
+        val secCandidates = candidateSecrets(secret)
+        val devCandidates = candidateDeviceIds(deviceId)
 
-        val match = MessageDigest.isEqual(
-            providedTag.toByteArray(Charsets.UTF_8),
-            expectedTag.toByteArray(Charsets.UTF_8)
-        )
-        if (!match) {
+        var isMatch = false
+        for (sec in secCandidates) {
+            for (dev in devCandidates) {
+                val canonicalMessage = "$dev:$expiryEpochSec:PRO"
+                val expectedTag = hmacSha256Hex(sec, canonicalMessage).take(20)
+                if (MessageDigest.isEqual(
+                        providedTag.toByteArray(Charsets.UTF_8),
+                        expectedTag.toByteArray(Charsets.UTF_8)
+                    )
+                ) {
+                    isMatch = true
+                    break
+                }
+            }
+            if (isMatch) break
+        }
+
+        if (!isMatch) {
             return OfflineVerificationResult(
                 valid = false,
                 reason = "الكود لا يطابق معرّف هذا الجهاز"
