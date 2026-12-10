@@ -72,12 +72,16 @@ fun MoonTideWeatherCard(
     val activeTempC = remember(weatherCache, nowMs) { weatherCache.activeTempC(nowMs) }
     val activeVisibilityLabel = remember(weatherCache, nowMs) { weatherCache.activeVisibilityLabelAr(nowMs) }
     val activeHasFog = remember(weatherCache, nowMs) { weatherCache.activeHasFog(nowMs) }
+    val activeGusts = remember(weatherCache, nowMs) { weatherCache.activeWindGustsKnots(nowMs) }
+    val activePressure = remember(weatherCache, nowMs) { weatherCache.activePressureHpa(nowMs) }
+    val stormSummary = remember(weatherCache, nowMs) { weatherCache.analyzeStormAndRainAlerts(nowMs) }
 
     val isWindHazard = activeWind > 18.0
     val isWaveHazard = activeWave > 1.5
-    val isHazardNow = isWindHazard || isWaveHazard
+    val isGustHazard = activeGusts > 22.0
+    val isHazardNow = isWindHazard || isWaveHazard || isGustHazard
     val isUpcomingHazard = !isHazardNow &&
-        (weatherCache.maxWind48Knots > 18.0 || weatherCache.maxWave48Meters > 1.5)
+        (weatherCache.maxWind48Knots > 18.0 || weatherCache.maxWave48Meters > 1.5 || weatherCache.maxGust48Knots > 22.0)
 
     val cacheStatusText = remember(weatherCache.updatedAtEpochMs, weatherCache.isFallbackEstimate) {
         if (weatherCache.updatedAtEpochMs > 0L && !weatherCache.isFallbackEstimate) {
@@ -111,7 +115,7 @@ fun MoonTideWeatherCard(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(
-                        color = if (isHazardNow) {
+                        color = if (isHazardNow || stormSummary.has24hRedWarning) {
                             Color(0xFFDC2626).copy(alpha = 0.08f)
                         } else {
                             MaterialTheme.colorScheme.surface
@@ -119,8 +123,8 @@ fun MoonTideWeatherCard(
                         shape = RoundedCornerShape(14.dp)
                     )
                     .border(
-                        width = if (isHazardNow) 1.5.dp else 1.dp,
-                        color = if (isHazardNow) {
+                        width = if (isHazardNow || stormSummary.has24hRedWarning) 1.5.dp else 1.dp,
+                        color = if (isHazardNow || stormSummary.has24hRedWarning) {
                             Color(0xFFDC2626)
                         } else {
                             MaterialTheme.colorScheme.outlineVariant
@@ -148,17 +152,48 @@ fun MoonTideWeatherCard(
                         )
                     }
 
-                    if (isHazardNow || isUpcomingHazard) {
+                    if (isHazardNow || stormSummary.has24hRedWarning || isUpcomingHazard) {
                         Surface(
                             color = Color(0xFFDC2626),
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = if (isHazardNow) "⚠️ تحذير بحري" else "⚠️ تحذير 48س",
+                                text = when {
+                                    stormSummary.has24hRedWarning -> "⚠️ تحذير عاصفة 24س"
+                                    isHazardNow -> "⚠️ تحذير بحري"
+                                    else -> "⚠️ تحذير 48س"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = Color.White,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+                }
+
+                // Prominent 24h Storm / Heavy Rain / >22kt Gusts Red Warning Bar
+                if (stormSummary.has24hRedWarning) {
+                    Surface(
+                        color = Color(0xFFDC2626),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = stormSummary.warningTitleAr.ifBlank { "⛈️ تحذير جوي خلال الـ 24 ساعة القادمة" },
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = Color.White
+                            )
+                            Text(
+                                text = "${stormSummary.warningBannerTextAr} — يُنصح بتأجيل الإبحار",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = Color.White.copy(alpha = 0.96f)
                             )
                         }
                     }
@@ -174,6 +209,9 @@ fun MoonTideWeatherCard(
                             if (isWindHazard) {
                                 add("الرياح ${String.format(Locale.US, "%.1f", activeWind)} عقدة (> 18 عقدة)")
                             }
+                            if (isGustHazard) {
+                                add("الهبّات ${String.format(Locale.US, "%.0f", activeGusts)} عقدة (> 22 عقدة)")
+                            }
                             if (isWaveHazard) {
                                 add("الموج ${String.format(Locale.US, "%.1f", activeWave)} م (> 1.5 م)")
                             }
@@ -186,14 +224,14 @@ fun MoonTideWeatherCard(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                         )
                     }
-                } else if (isUpcomingHazard) {
+                } else if (isUpcomingHazard && !stormSummary.has24hRedWarning) {
                     Surface(
                         color = Color(0xFFDC2626).copy(alpha = 0.14f),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text(
-                            text = "تحذير خلال الـ 48 ساعة القادمة: تصل الرياح إلى ${String.format(Locale.US, "%.0f", weatherCache.maxWind48Knots)} عقدة والموج ${String.format(Locale.US, "%.1f", weatherCache.maxWave48Meters)} م",
+                            text = "تحذير خلال الـ 48 ساعة القادمة: تصل الرياح إلى ${String.format(Locale.US, "%.0f", weatherCache.maxWind48Knots)} عقدة والهبّات ${String.format(Locale.US, "%.0f", weatherCache.maxGust48Knots)} عقدة والموج ${String.format(Locale.US, "%.1f", weatherCache.maxWave48Meters)} م",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = FontWeight.Bold,
                             color = Color(0xFFDC2626),
@@ -210,8 +248,8 @@ fun MoonTideWeatherCard(
                     WeatherStatTile(
                         title = "الرياح والاتجاه",
                         primaryValue = "${String.format(Locale.US, "%.1f", activeWind)} عقدة",
-                        secondaryValue = "$activeWindDirAr ($activeWindDirDeg°)",
-                        isAlert = isWindHazard,
+                        secondaryValue = "$activeWindDirAr ($activeWindDirDeg°) · هبّة ${String.format(Locale.US, "%.0f", activeGusts)}ع",
+                        isAlert = isWindHazard || isGustHazard,
                         modifier = Modifier.weight(1f)
                     )
                     WeatherStatTile(
@@ -242,6 +280,112 @@ fun MoonTideWeatherCard(
                         isAlert = activeHasFog,
                         modifier = Modifier.weight(1f)
                     )
+                }
+
+                // Rain, Storms & Wind Gusts (48h) Section
+                HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(
+                            color = if (stormSummary.has24hRedWarning || stormSummary.nearestStormOrRainHour != null || stormSummary.hasPressureDropAlert) {
+                                Color(0xFFDC2626).copy(alpha = 0.07f)
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.42f)
+                            },
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        .padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "توقعات الأمطار والعواصف (48 ساعة)",
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = if (stormSummary.has24hRedWarning) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurface
+                        )
+                        val stormBadgeText = when {
+                            stormSummary.nearestThunderstormHour != null -> "⛈️ عاصفة رعدية"
+                            stormSummary.nearestStrongGustHour != null -> "💨 هبات > 22ع"
+                            stormSummary.nearestRainHour != null -> "🌧️ أمطار متوقعة"
+                            else -> "☀️ مستقر"
+                        }
+                        Surface(
+                            color = if (stormSummary.nearestStormOrRainHour != null) {
+                                Color(0xFFDC2626).copy(alpha = 0.16f)
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer
+                            },
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = stormBadgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = if (stormSummary.nearestStormOrRainHour != null) {
+                                    Color(0xFFDC2626)
+                                } else {
+                                    MaterialTheme.colorScheme.onPrimaryContainer
+                                },
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    val nearestEventLine = buildString {
+                        val thunder = stormSummary.nearestThunderstormHour
+                        val rain = stormSummary.nearestRainHour
+                        val gust = stormSummary.nearestStrongGustHour
+                        if (thunder != null) {
+                            append("⛈️ أقرب عاصفة رعدية: الساعة ${thunder.timeLabel} (${thunder.weatherDescriptionAr} · هبّات ${String.format(Locale.US, "%.0f", thunder.windGustsKnots)} عقدة)")
+                        }
+                        if (rain != null) {
+                            if (isNotEmpty()) append("\n")
+                            append("🌧️ أقرب مطر: الساعة ${rain.timeLabel} (احتمال ${rain.precipitationProbability}% · ${String.format(Locale.US, "%.1f", rain.rainMm)} ملم)")
+                        }
+                        if (gust != null) {
+                            if (isNotEmpty()) append("\n")
+                            append("💨 أقرب هبات قوية: الساعة ${gust.timeLabel} (${String.format(Locale.US, "%.0f", gust.windGustsKnots)} عقدة)")
+                        }
+                        if (isEmpty()) {
+                            append("لا توجد أمطار أو عواصف رعدية أو هبات رياح قوية (>22 عقدة) متوقعة خلال الـ 48 ساعة القادمة.")
+                        }
+                    }
+                    Text(
+                        text = nearestEventLine,
+                        style = MaterialTheme.typography.bodySmall,
+                        fontWeight = if (stormSummary.nearestStormOrRainHour != null) FontWeight.Bold else FontWeight.Normal,
+                        color = if (stormSummary.nearestStormOrRainHour != null) Color(0xFFB91C1C) else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        WeatherStatTile(
+                            title = "هبات الرياح والمطر",
+                            primaryValue = "هبّة ${String.format(Locale.US, "%.0f", stormSummary.maxGust48Knots)} عقدة",
+                            secondaryValue = "احتمال مطر ${stormSummary.maxPrecipProb48}% · ${String.format(Locale.US, "%.1f", stormSummary.maxRainMm48)} ملم",
+                            isAlert = stormSummary.maxGust48Knots > 22.0 || stormSummary.maxRainMm48 >= 3.0,
+                            modifier = Modifier.weight(1f)
+                        )
+                        WeatherStatTile(
+                            title = "الضغط الجوي",
+                            primaryValue = "${String.format(Locale.US, "%.0f", activePressure)} hPa",
+                            secondaryValue = if (stormSummary.hasPressureDropAlert) {
+                                "انخفاض ضغط (${stormSummary.pressureDropHpa} hPa) — مؤشر عواصف"
+                            } else {
+                                "مستقر (أدنى 48س: ${String.format(Locale.US, "%.0f", stormSummary.minPressure48Hpa)} hPa)"
+                            },
+                            isAlert = stormSummary.hasPressureDropAlert,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
             }
 

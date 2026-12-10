@@ -519,6 +519,11 @@ private fun BaharRootApp(
     LaunchedEffect(Unit) {
         AppDatabase.seedDefaultMarineZonesIfEmpty(db)
         environmentRepo.syncMarineZonesFromDashboard(db)
+        if (autoCacheManager.isOnline()) {
+            launch {
+                environmentRepo.syncOverpassReefsAndShoals(db, initialAnchorLat, initialAnchorLon)
+            }
+        }
     }
 
     LaunchedEffect(fishermanProfile.isRegistered, fishermanProfile.firestoreSynced) {
@@ -529,6 +534,14 @@ private fun BaharRootApp(
 
     LaunchedEffect(currentFix?.latitude, currentFix?.longitude) {
         if (!autoCacheManager.isOnline()) return@LaunchedEffect
+        val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+        val lat = validFix?.latitude ?: initialAnchorLat
+        val lon = validFix?.longitude ?: initialAnchorLon
+
+        launch {
+            environmentRepo.syncOverpassReefsAndShoals(db, lat, lon)
+        }
+
         val now = System.currentTimeMillis()
         val cached = environmentRepo.weatherCache.value
         val needsRefresh = cached.isFallbackEstimate ||
@@ -536,9 +549,6 @@ private fun BaharRootApp(
             (now - cached.updatedAtEpochMs) > 2L * 3_600_000L
         if (!needsRefresh) return@LaunchedEffect
 
-        val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
-        val lat = validFix?.latitude ?: initialAnchorLat
-        val lon = validFix?.longitude ?: initialAnchorLon
         environmentRepo.refreshWeatherFor48Hours(lat, lon)
     }
 
@@ -1085,9 +1095,14 @@ private fun BaharRootApp(
             val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
             val lat = validFix?.latitude ?: initialAnchorLat
             val lon = validFix?.longitude ?: initialAnchorLon
+            if (autoCacheManager.isOnline()) {
+                launch {
+                    environmentRepo.syncOverpassReefsAndShoals(db, lat, lon)
+                }
+            }
             environmentRepo.refreshWeatherFor48Hours(lat, lon)
                 .onSuccess {
-                    snackbarHostState.showSnackbar("تم حفظ الطقس البحري والرياح والأمواج لـ 48 ساعة أوفلاين ✓")
+                    snackbarHostState.showSnackbar("تم حفظ الطقس البحري والرياح والأمواج والعواصف لـ 48 ساعة أوفلاين ✓")
                 }
                 .onFailure {
                     snackbarHostState.showSnackbar("تعذر تحديث الطقس (تأكد من الاتصال قبل الإبحار)")
@@ -2393,13 +2408,17 @@ private fun BaharRootApp(
                                 OutlinedButton(
                                     onClick = {
                                         scope.launch {
-                                            environmentRepo.syncMarineZonesFromDashboard(db)
-                                                .onSuccess { count ->
-                                                    snackbarHostState.showSnackbar("تم تحديث $count منطقة صيد وخطر")
-                                                }
-                                                .onFailure {
-                                                    snackbarHostState.showSnackbar("تعذر المزامنة بدون إنترنت")
-                                                }
+                                            val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+                                            val lat = validFix?.latitude ?: initialAnchorLat
+                                            val lon = validFix?.longitude ?: initialAnchorLon
+                                            val dashRes = environmentRepo.syncMarineZonesFromDashboard(db)
+                                            val overpassRes = environmentRepo.syncOverpassReefsAndShoals(db, lat, lon, force = true)
+                                            val totalSynced = dashRes.getOrDefault(0) + overpassRes.getOrDefault(0)
+                                            if (dashRes.isSuccess || overpassRes.isSuccess) {
+                                                snackbarHostState.showSnackbar("تم تحديث $totalSynced منطقة صيد وعواري وشعاب أوفلاين")
+                                            } else {
+                                                snackbarHostState.showSnackbar("تعذر المزامنة بدون إنترنت")
+                                            }
                                         }
                                     },
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),

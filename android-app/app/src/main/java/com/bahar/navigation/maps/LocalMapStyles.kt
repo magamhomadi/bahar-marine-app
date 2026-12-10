@@ -66,7 +66,7 @@ object LocalMapStyles {
                   "id": "openseamap_layer",
                   "type": "raster",
                   "source": "openseamap_seamarks",
-                  "paint": { "raster-opacity": 0.95 }
+                  "paint": { "raster-opacity": 1.0 }
                 }
               ]
             }
@@ -668,7 +668,7 @@ fun buildMarineLayerStyleJson(
                 put("id", "openseamap_layer")
                 put("type", "raster")
                 put("source", "openseamap_seamarks")
-                put("paint", JSONObject().put("raster-opacity", 0.98))
+                put("paint", JSONObject().put("raster-opacity", 1.0))
             }
         )
 

@@ -55,7 +55,8 @@ data class MarineZoneEntity(
     val seasonLabel: String = "",
     val description: String = "",
     val source: String = "local",
-    val updatedAtEpochMs: Long = System.currentTimeMillis()
+    val updatedAtEpochMs: Long = System.currentTimeMillis(),
+    val polygonCoordsJson: String = ""
 )
 
 @Entity(tableName = "tracks")

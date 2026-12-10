@@ -66,6 +66,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -296,6 +297,7 @@ fun MapLibreScreen(
     }
     var crosshairZoom by remember { mutableDoubleStateOf(COASTAL_DEFAULT_ZOOM) }
     val latestSignalSpots by rememberUpdatedState(signalSpots)
+    val latestMarineZones by rememberUpdatedState(marineZones)
     val latestActiveFilter by rememberUpdatedState(activeFilter)
     val latestIsRulerActive by rememberUpdatedState(isRulerActive)
     val latestIsCrosshairActive by rememberUpdatedState(isCrosshairRouteBuilderActive)
@@ -661,18 +663,20 @@ fun MapLibreScreen(
                 map.addMarker(opts)
             }
             for (zone in filteredZones) {
-                val tag = when (zone.type) {
-                    MarineZoneType.DANGER_REEF -> "تحذير"
-                    MarineZoneType.SHALLOW_SHOAL -> "عارية"
-                    MarineZoneType.FISHING_HOTSPOT -> "صيد"
+                if (zone.source != "overpass") {
+                    val tag = when (zone.type) {
+                        MarineZoneType.DANGER_REEF -> "تحذير"
+                        MarineZoneType.SHALLOW_SHOAL -> "عارية"
+                        MarineZoneType.FISHING_HOTSPOT -> "صيد"
+                    }
+                    val opts = MarkerOptions()
+                        .position(LatLng(zone.latitude, zone.longitude))
+                        .title("$tag: ${zone.name}")
+                    if (zone.type == MarineZoneType.SHALLOW_SHOAL) {
+                        opts.icon(shoalMarkerIcon)
+                    }
+                    map.addMarker(opts)
                 }
-                val opts = MarkerOptions()
-                    .position(LatLng(zone.latitude, zone.longitude))
-                    .title("$tag: ${zone.name}")
-                if (zone.type == MarineZoneType.SHALLOW_SHOAL) {
-                    opts.icon(shoalMarkerIcon)
-                }
-                map.addMarker(opts)
             }
             for (spot in visibleAiSpots) {
                 val alreadyMarked = filteredWaypoints.any {
@@ -977,36 +981,67 @@ fun MapLibreScreen(
                                 return@addOnMapClickListener true
                             }
                             val filterNow = latestActiveFilter
-                            val spotsNow = latestSignalSpots
-                            if (filterNow != MarineMapFilter.ALL && filterNow != MarineMapFilter.SIGNAL) {
-                                return@addOnMapClickListener false
-                            }
-                            if (spotsNow.isEmpty()) return@addOnMapClickListener false
-
                             val screenPoint = map.projection.toScreenLocation(latLng)
-                            val hits = map.queryRenderedFeatures(
-                                screenPoint,
-                                "bahar_sig_layer_strong",
-                                "bahar_sig_layer_medium",
-                                "bahar_sig_layer_weak"
-                            )
-                            if (hits.isNotEmpty()) {
-                                val hitId = hits.firstOrNull()?.getNumberProperty("spotId")?.toLong()
-                                val matchedSpot = if (hitId != null) {
-                                    spotsNow.firstOrNull { it.id == hitId }
-                                } else {
-                                    spotsNow.minByOrNull {
-                                        OfflineGpsEngine.distanceMeters(
-                                            it.latitude,
-                                            it.longitude,
-                                            latLng.latitude,
-                                            latLng.longitude
-                                        )
+
+                            val spotsNow = latestSignalSpots
+                            if ((filterNow == MarineMapFilter.ALL || filterNow == MarineMapFilter.SIGNAL) && spotsNow.isNotEmpty()) {
+                                val hits = map.queryRenderedFeatures(
+                                    screenPoint,
+                                    "bahar_sig_layer_strong",
+                                    "bahar_sig_layer_medium",
+                                    "bahar_sig_layer_weak"
+                                )
+                                if (hits.isNotEmpty()) {
+                                    val hitId = hits.firstOrNull()?.getNumberProperty("spotId")?.toLong()
+                                    val matchedSpot = if (hitId != null) {
+                                        spotsNow.firstOrNull { it.id == hitId }
+                                    } else {
+                                        spotsNow.minByOrNull {
+                                            OfflineGpsEngine.distanceMeters(
+                                                it.latitude,
+                                                it.longitude,
+                                                latLng.latitude,
+                                                latLng.longitude
+                                            )
+                                        }
+                                    }
+                                    if (matchedSpot != null) {
+                                        selectedPoint = SelectedMapPoint.SignalSpot(matchedSpot)
+                                        return@addOnMapClickListener true
                                     }
                                 }
-                                if (matchedSpot != null) {
-                                    selectedPoint = SelectedMapPoint.SignalSpot(matchedSpot)
-                                    return@addOnMapClickListener true
+                            }
+
+                            val zonesNow = latestMarineZones
+                            if ((filterNow == MarineMapFilter.ALL ||
+                                    filterNow == MarineMapFilter.DANGER ||
+                                    filterNow == MarineMapFilter.SHOALS) &&
+                                zonesNow.isNotEmpty()
+                            ) {
+                                val dangerHits = map.queryRenderedFeatures(
+                                    screenPoint,
+                                    "bahar_danger_pts_layer",
+                                    "bahar_danger_fill"
+                                )
+                                if (dangerHits.isNotEmpty()) {
+                                    val hitZoneId = dangerHits.firstOrNull()?.getStringProperty("zoneId")
+                                    val matchedZone = if (!hitZoneId.isNullOrBlank()) {
+                                        zonesNow.firstOrNull { it.id == hitZoneId }
+                                    } else {
+                                        zonesNow.filter { it.type == MarineZoneType.DANGER_REEF }
+                                            .minByOrNull {
+                                                OfflineGpsEngine.distanceMeters(
+                                                    it.latitude,
+                                                    it.longitude,
+                                                    latLng.latitude,
+                                                    latLng.longitude
+                                                )
+                                            }
+                                    }
+                                    if (matchedZone != null) {
+                                        selectedPoint = SelectedMapPoint.RemoteOrSeedZone(matchedZone)
+                                        return@addOnMapClickListener true
+                                    }
                                 }
                             }
                             false
@@ -1063,6 +1098,62 @@ fun MapLibreScreen(
                 onDismissForecastDialog = onDismissForecastDialog,
                 onRefreshWeather = onRefreshWeather
             )
+
+            val stormSummary = remember(weatherCache) {
+                weatherCache.analyzeStormAndRainAlerts()
+            }
+            var dismissedStormBannerKey by remember { mutableStateOf<String?>(null) }
+            val stormBannerKey = remember(weatherCache.updatedAtEpochMs, stormSummary.warningBannerTextAr) {
+                "${weatherCache.updatedAtEpochMs}:${stormSummary.warningBannerTextAr}"
+            }
+            if (stormSummary.has24hRedWarning && dismissedStormBannerKey != stormBannerKey) {
+                Surface(
+                    color = Color(0xFFDC2626),
+                    shape = RoundedCornerShape(14.dp),
+                    tonalElevation = 4.dp,
+                    shadowElevation = 4.dp,
+                    onClick = onOpenForecastDialog,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
+                        ) {
+                            Text(
+                                text = stormSummary.warningTitleAr.ifBlank { "⛈️ تحذير جوي خلال الـ 24 ساعة القادمة" },
+                                color = Color.White,
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.ExtraBold
+                            )
+                            Text(
+                                text = "${stormSummary.warningBannerTextAr} — راجع التوقعات قبل الإبحار",
+                                color = Color.White.copy(alpha = 0.95f),
+                                style = MaterialTheme.typography.bodySmall,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2
+                            )
+                        }
+                        IconButton(
+                            onClick = { dismissedStormBannerKey = stormBannerKey },
+                            modifier = Modifier.defaultMinSize(minWidth = 32.dp, minHeight = 32.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "إخفاء التنبيه",
+                                tint = Color.White
+                            )
+                        }
+                    }
+                }
+            }
 
             if (isRulerActive) {
                 MapRulerTopBanner(
@@ -2619,7 +2710,10 @@ private fun filterZonesForMap(
     return when (filter) {
         MarineMapFilter.ALL -> zones
         MarineMapFilter.FISHING -> zones.filter { it.type == MarineZoneType.FISHING_HOTSPOT }
-        MarineMapFilter.SHOALS -> zones.filter { it.type == MarineZoneType.SHALLOW_SHOAL }
+        MarineMapFilter.SHOALS -> zones.filter {
+            it.type == MarineZoneType.SHALLOW_SHOAL ||
+                (it.type == MarineZoneType.DANGER_REEF && it.source == "overpass" && it.description.contains("عارية"))
+        }
         MarineMapFilter.DANGER -> zones.filter {
             it.type == MarineZoneType.DANGER_REEF || it.type == MarineZoneType.SHALLOW_SHOAL
         }
@@ -2632,14 +2726,27 @@ private fun ensureMarineOverlayLayers(style: Style) {
         style.addSource(GeoJsonSource("bahar_danger_src", emptyFeatureCollection()))
         style.addLayer(
             FillLayer("bahar_danger_fill", "bahar_danger_src").withProperties(
-                PropertyFactory.fillColor("#EA580C"),
-                PropertyFactory.fillOpacity(0.28f)
+                PropertyFactory.fillColor("#FFA000"),
+                PropertyFactory.fillOpacity(0.45f)
             )
         )
         style.addLayer(
             LineLayer("bahar_danger_stroke", "bahar_danger_src").withProperties(
-                PropertyFactory.lineColor("#DC2626"),
-                PropertyFactory.lineWidth(2.6f)
+                PropertyFactory.lineColor("#FF1744"),
+                PropertyFactory.lineWidth(3.2f)
+            )
+        )
+    }
+
+    if (style.getSource("bahar_danger_pts_src") == null) {
+        style.addSource(GeoJsonSource("bahar_danger_pts_src", emptyFeatureCollection()))
+        style.addLayer(
+            CircleLayer("bahar_danger_pts_layer", "bahar_danger_pts_src").withProperties(
+                PropertyFactory.circleColor("#FFB300"),
+                PropertyFactory.circleOpacity(0.90f),
+                PropertyFactory.circleRadius(6.0f),
+                PropertyFactory.circleStrokeColor("#FF1744"),
+                PropertyFactory.circleStrokeWidth(2.4f)
             )
         )
     }
@@ -2651,21 +2758,21 @@ private fun ensureMarineOverlayLayers(style: Style) {
         style.addSource(GeoJsonSource("bahar_shoal_src", emptyFeatureCollection()))
         style.addLayer(
             FillLayer("bahar_shoal_tint", "bahar_shoal_src").withProperties(
-                PropertyFactory.fillColor("#FACC15"),
-                PropertyFactory.fillOpacity(0.18f)
+                PropertyFactory.fillColor("#FFB300"),
+                PropertyFactory.fillOpacity(0.45f)
             )
         )
         style.addLayer(
             FillLayer("bahar_shoal_fill", "bahar_shoal_src").withProperties(
                 PropertyFactory.fillPattern("bahar_shoal_dot_pattern"),
-                PropertyFactory.fillOpacity(0.92f)
+                PropertyFactory.fillOpacity(0.75f)
             )
         )
         style.addLayer(
             LineLayer("bahar_shoal_stroke", "bahar_shoal_src").withProperties(
-                PropertyFactory.lineColor("#F59E0B"),
-                PropertyFactory.lineWidth(2.8f),
-                PropertyFactory.lineDasharray(arrayOf(1.2f, 1.4f)),
+                PropertyFactory.lineColor("#FF1744"),
+                PropertyFactory.lineWidth(3.0f),
+                PropertyFactory.lineDasharray(arrayOf(1.6f, 1.2f)),
                 PropertyFactory.lineCap(Property.LINE_CAP_ROUND)
             )
         )
@@ -2871,9 +2978,22 @@ private fun updateMarineGeoJsonSources(
     val visibleWaypoints = filterWaypointsForMap(waypoints, filter)
 
     val dangerFeatures = mutableListOf<JSONObject>()
+    val dangerPointFeatures = mutableListOf<JSONObject>()
     for (z in visibleZones) {
         if (z.type == MarineZoneType.DANGER_REEF) {
-            dangerFeatures.add(circlePolygonFeature(z.latitude, z.longitude, z.radiusMeters))
+            dangerFeatures.add(zonePolygonFeature(z))
+            if (z.source == "overpass") {
+                dangerPointFeatures.add(
+                    JSONObject().apply {
+                        put("type", "Feature")
+                        put("properties", JSONObject().put("zoneId", z.id))
+                        put("geometry", JSONObject().apply {
+                            put("type", "Point")
+                            put("coordinates", JSONArray().put(z.longitude).put(z.latitude))
+                        })
+                    }
+                )
+            }
         }
     }
     for (wp in visibleWaypoints) {
@@ -2883,11 +3003,13 @@ private fun updateMarineGeoJsonSources(
     }
     (style.getSource("bahar_danger_src") as? GeoJsonSource)
         ?.setGeoJson(wrapFeatures(dangerFeatures))
+    (style.getSource("bahar_danger_pts_src") as? GeoJsonSource)
+        ?.setGeoJson(wrapFeatures(dangerPointFeatures))
 
     val shoalFeatures = mutableListOf<JSONObject>()
     for (z in visibleZones) {
         if (z.type == MarineZoneType.SHALLOW_SHOAL) {
-            shoalFeatures.add(circlePolygonFeature(z.latitude, z.longitude, z.radiusMeters))
+            shoalFeatures.add(zonePolygonFeature(z))
         }
     }
     for (wp in visibleWaypoints) {
@@ -3113,7 +3235,32 @@ private fun updateMarineGeoJsonSources(
         ?.setGeoJson(wrapFeatures(boatFeatures))
 }
 
-private fun circlePolygonFeature(lat: Double, lon: Double, radiusMeters: Double): JSONObject {
+private fun zonePolygonFeature(zone: MarineZoneEntity): JSONObject {
+    if (zone.polygonCoordsJson.isNotBlank()) {
+        val parsedRing = runCatching {
+            val arr = JSONArray(zone.polygonCoordsJson)
+            if (arr.length() >= 4) arr else null
+        }.getOrNull()
+        if (parsedRing != null) {
+            return JSONObject().apply {
+                put("type", "Feature")
+                put("properties", JSONObject().put("zoneId", zone.id))
+                put("geometry", JSONObject().apply {
+                    put("type", "Polygon")
+                    put("coordinates", JSONArray().put(parsedRing))
+                })
+            }
+        }
+    }
+    return circlePolygonFeature(zone.latitude, zone.longitude, zone.radiusMeters, zoneId = zone.id)
+}
+
+private fun circlePolygonFeature(
+    lat: Double,
+    lon: Double,
+    radiusMeters: Double,
+    zoneId: String? = null
+): JSONObject {
     val ring = JSONArray()
     val steps = 28
     val latScale = 1.0 / 111_320.0
@@ -3126,6 +3273,9 @@ private fun circlePolygonFeature(lat: Double, lon: Double, radiusMeters: Double)
     }
     return JSONObject().apply {
         put("type", "Feature")
+        if (!zoneId.isNullOrBlank()) {
+            put("properties", JSONObject().put("zoneId", zoneId))
+        }
         put("geometry", JSONObject().apply {
             put("type", "Polygon")
             put("coordinates", JSONArray().put(ring))
