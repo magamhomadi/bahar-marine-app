@@ -104,6 +104,7 @@ object MapLibreNetworkConfig {
 
                             if (!isNetworkAvailable(appContext)) {
                                 val offlineReq = reqBuilder
+                                    .removeHeader("Cache-Control")
                                     .header(
                                         "Cache-Control",
                                         "public, only-if-cached, max-stale=$CACHE_MAX_AGE_SECONDS"
@@ -112,11 +113,34 @@ object MapLibreNetworkConfig {
                                 return@Interceptor chain.proceed(offlineReq)
                             }
 
-                            val onlineReq = reqBuilder.build()
+                            // When online, do not force only-if-cached so high-resolution tiles download freely from server
+                            val onlineReq = reqBuilder
+                                .removeHeader("Cache-Control")
+                                .build()
                             try {
-                                chain.proceed(onlineReq)
+                                val resp = chain.proceed(onlineReq)
+                                if (resp.isSuccessful) {
+                                    resp
+                                } else {
+                                    // If server returns error, attempt fallback to cached tile
+                                    val fallbackReq = reqBuilder
+                                        .removeHeader("Cache-Control")
+                                        .header(
+                                            "Cache-Control",
+                                            "public, only-if-cached, max-stale=$CACHE_MAX_AGE_SECONDS"
+                                        )
+                                        .build()
+                                    val cachedResp = runCatching { chain.proceed(fallbackReq) }.getOrNull()
+                                    if (cachedResp != null && cachedResp.isSuccessful) {
+                                        resp.close()
+                                        cachedResp
+                                    } else {
+                                        resp
+                                    }
+                                }
                             } catch (err: Exception) {
                                 val fallbackReq = reqBuilder
+                                    .removeHeader("Cache-Control")
                                     .header(
                                         "Cache-Control",
                                         "public, only-if-cached, max-stale=$CACHE_MAX_AGE_SECONDS"

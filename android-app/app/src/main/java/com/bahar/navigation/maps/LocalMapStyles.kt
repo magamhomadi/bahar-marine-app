@@ -512,7 +512,7 @@ enum class MarineMapLayerMode(
         "قمر صناعي بحري",
         "🛰️",
         "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-        18
+        17
     ),
     MAGELLAN_DAYLIGHT(
         "خريطة ماجلان (نهارية)",

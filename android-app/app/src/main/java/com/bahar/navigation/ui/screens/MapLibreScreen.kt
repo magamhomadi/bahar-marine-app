@@ -10,6 +10,7 @@ import android.graphics.Path as AndroidPath
 import android.graphics.RectF
 import android.util.Log
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.LinearInterpolator
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -584,6 +585,12 @@ fun MapLibreScreen(
         appliedStyleSignature = targetSignature
         styleLoaded = false
         mapLoadPhase = MapLoadPhase.LOADING
+        val maxZoomPref = if (!useLocalChartFile && selectedLayerMode == MarineMapLayerMode.SATELLITE_MARINE) {
+            17.5
+        } else {
+            20.0
+        }
+        map.setMaxZoomPreference(maxZoomPref)
         map.setStyle(buildTargetStyleBuilder()) { style ->
             styleLoaded = true
             mapLoadPhase = MapLoadPhase.READY
@@ -610,6 +617,17 @@ fun MapLibreScreen(
                 updateBoatGeoJsonSource(style, initFix.latitude, initFix.longitude, boatHeadingDeg)
             }
         }
+    }
+
+    // Enforce 17.5 max zoom preference on satellite layer mode to prevent tile overstretch
+    LaunchedEffect(mapInstance, selectedLayerMode, useLocalChartFile) {
+        val map = mapInstance ?: return@LaunchedEffect
+        val maxZoomPref = if (!useLocalChartFile && selectedLayerMode == MarineMapLayerMode.SATELLITE_MARINE) {
+            17.5
+        } else {
+            20.0
+        }
+        map.setMaxZoomPreference(maxZoomPref)
     }
 
     // Apply style changes cleanly outside AndroidView update loop
@@ -1042,6 +1060,12 @@ fun MapLibreScreen(
                         @Suppress("DEPRECATION")
                         map.setPrefetchesTiles(true)
                         map.setPrefetchZoomDelta(4)
+                        val initialMaxZoom = if (!useLocalChartFile && selectedLayerMode == MarineMapLayerMode.SATELLITE_MARINE) {
+                            17.5
+                        } else {
+                            20.0
+                        }
+                        map.setMaxZoomPreference(initialMaxZoom)
                         map.addOnCameraMoveStartedListener { reason ->
                             if (reason == MapLibreMap.OnCameraMoveStartedListener.REASON_API_GESTURE) {
                                 followBoatCamera = false
@@ -3608,20 +3632,22 @@ private class BoatArrowMotionState {
             return
         }
 
-        // Light GPS jitter filter to suppress +-5m scatter at slow/anchored speeds
-        val stepMeters = OfflineGpsEngine.distanceMeters(smoothedLat, smoothedLon, rawLat, rawLon)
-        if (speedKnots < 0.5 && stepMeters < 2.2) {
-            // Keep position steady when anchored; still allow smooth heading rotation
-        } else if (stepMeters > 120.0) {
-            smoothedLat = rawLat
-            smoothedLon = rawLon
-        } else {
-            val alpha = when {
-                speedKnots < 1.2 || stepMeters < 6.0 -> 0.38
-                else -> 0.68
+        val speedKmh = speedKnots * 1.852
+        val distToRawMeters = OfflineGpsEngine.distanceMeters(smoothedLat, smoothedLon, rawLat, rawLon)
+
+        // Deadband: If speed < 0.8 km/h and location change < 3 meters,
+        // lock the arrow firmly in place to suppress natural GPS jitter (+-3m) when stationary or anchored.
+        val isStationaryDeadband = speedKmh < 0.8 && distToRawMeters < 3.0
+
+        if (!isStationaryDeadband) {
+            if (distToRawMeters > 150.0) {
+                // Large displacement (e.g. initial GPS fix or relocation) -> snap immediately
+                smoothedLat = rawLat
+                smoothedLon = rawLon
+            } else {
+                smoothedLat = rawLat
+                smoothedLon = rawLon
             }
-            smoothedLat += alpha * (rawLat - smoothedLat)
-            smoothedLon += alpha * (rawLon - smoothedLon)
         }
 
         val startLat = renderedLat
@@ -3632,6 +3658,34 @@ private class BoatArrowMotionState {
         val deltaBearing = ((normHeading - startBearing + 540f) % 360f) - 180f
 
         val posDistM = OfflineGpsEngine.distanceMeters(startLat, startLon, endLat, endLon)
+
+        // If deadband is active, position does not move; only update bearing if compass rotated
+        if (isStationaryDeadband) {
+            if (abs(deltaBearing) < 1.0f) {
+                return
+            }
+            // Rotate arrow in place smoothly without changing coordinates
+            animator?.cancel()
+            var lastEmitMs = 0L
+            animator = ValueAnimator.ofFloat(0f, 1f).apply {
+                duration = 350L
+                interpolator = LinearInterpolator()
+                addUpdateListener { va ->
+                    val frac = (va.animatedValue as Float).coerceIn(0f, 1f)
+                    val now = System.currentTimeMillis()
+                    if (frac < 1f && now - lastEmitMs < 20L) return@addUpdateListener
+                    lastEmitMs = now
+
+                    val curBearing = ((startBearing + deltaBearing * frac) % 360f + 360f) % 360f
+                    renderedBearing = curBearing
+                    onFrame(startLat, startLon, curBearing)
+                }
+                start()
+            }
+            return
+        }
+
+        // When moving (> 3 meters or active motion), glide smoothly via ValueAnimator (LinearInterpolator, 900ms)
         if (posDistM < 0.15 && abs(deltaBearing) < 0.8f) {
             return
         }
@@ -3639,12 +3693,12 @@ private class BoatArrowMotionState {
         animator?.cancel()
         var lastEmitMs = 0L
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
-            duration = if (posDistM > 0.4) 550L else 280L
-            interpolator = DecelerateInterpolator()
+            duration = 900L
+            interpolator = LinearInterpolator()
             addUpdateListener { va ->
                 val frac = (va.animatedValue as Float).coerceIn(0f, 1f)
                 val now = System.currentTimeMillis()
-                if (frac < 1f && now - lastEmitMs < 28L) return@addUpdateListener
+                if (frac < 1f && now - lastEmitMs < 20L) return@addUpdateListener
                 lastEmitMs = now
 
                 val curLat = startLat + (endLat - startLat) * frac
