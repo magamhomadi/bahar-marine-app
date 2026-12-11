@@ -46,7 +46,8 @@ data class HourlyMarineForecast(
     val precipitationProbability: Int = 0,
     val rainMm: Double = 0.0,
     val windGustsKnots: Double = 0.0,
-    val surfacePressureHpa: Double = 1013.0
+    val surfacePressureHpa: Double = 1013.0,
+    val wavePeriodSeconds: Double = 5.0
 ) {
     val isThunderstorm: Boolean
         get() = weatherCode == 95 || weatherCode == 96 || weatherCode == 99
@@ -77,6 +78,58 @@ data class HourlyMarineForecast(
     val weatherDescriptionAr: String
         get() = MarineEnvironmentRepository.wmoCodeToArabicLabel(weatherCode)
 }
+
+enum class MarineSafetyRating(val labelAr: String) {
+    SAFE("آمن للإبحار"),
+    CAUTION("حذر"),
+    DANGER("خطر")
+}
+
+data class MarineDayPeriodSummary(
+    val labelAr: String,
+    val windKnots: Double,
+    val maxWindKnots: Double,
+    val windDirectionLabel: String,
+    val windDirectionDeg: Int,
+    val windGustsKnots: Double,
+    val waveHeightMeters: Double,
+    val wavePeriodSeconds: Double,
+    val precipitationProbability: Int,
+    val rainMm: Double,
+    val weatherCode: Int,
+    val weatherDescriptionAr: String,
+    val hasStorm: Boolean,
+    val visibilityKm: Double,
+    val visibilityLabelAr: String,
+    val temperatureC: Double,
+    val rating: MarineSafetyRating
+)
+
+data class DailyMarineForecast(
+    val dayOffset: Int,
+    val dateIso: String,
+    val dayTitleAr: String,
+    val dateShortLabel: String,
+    val maxWindKnots: Double,
+    val avgWindKnots: Double,
+    val windDirectionLabel: String,
+    val windDirectionDeg: Int,
+    val maxGustKnots: Double,
+    val maxWaveMeters: Double,
+    val avgWavePeriodSeconds: Double,
+    val maxPrecipProbability: Int,
+    val totalRainMm: Double,
+    val hasThunderstorm: Boolean,
+    val minVisibilityKm: Double,
+    val visibilityLabelAr: String,
+    val minTempC: Double,
+    val maxTempC: Double,
+    val rating: MarineSafetyRating,
+    val ratingSummaryAr: String,
+    val morning: MarineDayPeriodSummary,
+    val evening: MarineDayPeriodSummary,
+    val hourlyItems: List<HourlyMarineForecast>
+)
 
 data class StormWeatherSummary(
     val has24hRedWarning: Boolean = false,
@@ -122,29 +175,42 @@ data class OfflineMarineWeatherCache(
     val summaryWeatherCode: Int = 0,
     val maxGust48Knots: Double = 10.0,
     val maxPrecipProb48: Int = 0,
-    val minPressure48Hpa: Double = 1013.0
+    val minPressure48Hpa: Double = 1013.0,
+    val hours5Days: List<HourlyMarineForecast> = hours48
 ) {
+    private fun activeHourlySeries(): List<HourlyMarineForecast> =
+        hours5Days.ifEmpty { hours48 }
+
     fun resolveCurrentHourIndex(nowMs: Long = System.currentTimeMillis()): Int {
-        if (hours48.isEmpty()) return -1
+        val series = activeHourlySeries()
+        if (series.isEmpty()) return -1
         val hourPrefix = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH", Locale.US)
             .format(java.util.Date(nowMs))
-        val exactIdx = hours48.indexOfFirst { it.isoTime.startsWith(hourPrefix) }
+        val exactIdx = series.indexOfFirst { it.isoTime.startsWith(hourPrefix) }
         if (exactIdx >= 0) return exactIdx
         if (updatedAtEpochMs <= 0L) return 0
         val elapsedHours = ((nowMs - updatedAtEpochMs) / 3_600_000L).toInt()
-        return elapsedHours.coerceIn(0, hours48.lastIndex)
+        return elapsedHours.coerceIn(0, series.lastIndex)
     }
 
     fun resolveCurrentHour(nowMs: Long = System.currentTimeMillis()): HourlyMarineForecast? {
+        val series = activeHourlySeries()
         val idx = resolveCurrentHourIndex(nowMs)
-        return if (idx in hours48.indices) hours48[idx] else null
+        return if (idx in series.indices) series[idx] else null
     }
 
     fun isCacheValid48h(nowMs: Long = System.currentTimeMillis()): Boolean {
         return !isFallbackEstimate &&
             updatedAtEpochMs > 0L &&
-            hours48.isNotEmpty() &&
+            activeHourlySeries().isNotEmpty() &&
             (nowMs - updatedAtEpochMs) <= 48L * 3_600_000L
+    }
+
+    fun isCacheValid5Days(nowMs: Long = System.currentTimeMillis()): Boolean {
+        return !isFallbackEstimate &&
+            updatedAtEpochMs > 0L &&
+            hours5Days.size >= 72 &&
+            (nowMs - updatedAtEpochMs) <= 12L * 3_600_000L
     }
 
     fun activeWindKnots(nowMs: Long = System.currentTimeMillis()): Double =
@@ -279,6 +345,236 @@ data class OfflineMarineWeatherCache(
             maxRainMm48 = (maxRain48 * 10.0).roundToInt() / 10.0
         )
     }
+
+    fun build5DayForecast(nowMs: Long = System.currentTimeMillis()): List<DailyMarineForecast> {
+        val series = activeHourlySeries()
+        if (series.isEmpty()) return emptyList()
+
+        val startIdx = resolveCurrentHourIndex(nowMs).coerceAtLeast(0)
+        val todayPrefix = if (startIdx in series.indices && series[startIdx].isoTime.length >= 10) {
+            series[startIdx].isoTime.substring(0, 10)
+        } else {
+            java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(java.util.Date(nowMs))
+        }
+
+        val groupedByDate = linkedMapOf<String, MutableList<HourlyMarineForecast>>()
+        for (item in series) {
+            val dateKey = if (item.isoTime.length >= 10) item.isoTime.substring(0, 10) else "day_${item.hourOffset / 24}"
+            if (dateKey >= todayPrefix || groupedByDate.isEmpty()) {
+                val bucket = groupedByDate.getOrPut(dateKey) { mutableListOf() }
+                bucket.add(item)
+            }
+        }
+        val selectedDays = groupedByDate.entries.take(5)
+        val parser = java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US)
+        val shortFmt = java.text.SimpleDateFormat("dd/MM", Locale.US)
+        val cal = java.util.Calendar.getInstance()
+
+        return selectedDays.mapIndexed { dayIndex, (dateKey, dayHours) ->
+            val parsedDate = runCatching { parser.parse(dateKey) }.getOrNull()
+            val weekdayAr = if (parsedDate != null) {
+                cal.time = parsedDate
+                when (cal.get(java.util.Calendar.DAY_OF_WEEK)) {
+                    java.util.Calendar.SUNDAY -> "الأحد"
+                    java.util.Calendar.MONDAY -> "الإثنين"
+                    java.util.Calendar.TUESDAY -> "الثلاثاء"
+                    java.util.Calendar.WEDNESDAY -> "الأربعاء"
+                    java.util.Calendar.THURSDAY -> "الخميس"
+                    java.util.Calendar.FRIDAY -> "الجمعة"
+                    java.util.Calendar.SATURDAY -> "السبت"
+                    else -> dateKey
+                }
+            } else {
+                "اليوم ${dayIndex + 1}"
+            }
+            val dateShort = if (parsedDate != null) shortFmt.format(parsedDate) else ""
+            val dayTitle = when (dayIndex) {
+                0 -> "اليوم ($weekdayAr)"
+                1 -> "غداً ($weekdayAr)"
+                else -> weekdayAr
+            }
+
+            val morningSlice = dayHours.filter { h ->
+                val hh = h.isoTime.drop(11).take(2).toIntOrNull() ?: (h.hourOffset % 24)
+                hh in 5..12
+            }.ifEmpty { dayHours.take((dayHours.size / 2).coerceAtLeast(1)) }
+
+            val eveningSlice = dayHours.filter { h ->
+                val hh = h.isoTime.drop(11).take(2).toIntOrNull() ?: (h.hourOffset % 24)
+                hh in 13..22
+            }.ifEmpty { dayHours.drop((dayHours.size / 2).coerceAtLeast(1)).ifEmpty { dayHours } }
+
+            val morningSummary = summarizeDayPeriod("صباحاً (5ص–12م)", morningSlice)
+            val eveningSummary = summarizeDayPeriod("مساءً (1م–10م)", eveningSlice)
+
+            val maxWind = dayHours.maxOfOrNull { it.windKnots } ?: 0.0
+            val avgWind = (dayHours.map { it.windKnots }.average() * 10.0).roundToInt() / 10.0
+            val peakHour = dayHours.maxByOrNull { it.windKnots } ?: dayHours.first()
+            val maxGust = dayHours.maxOfOrNull { it.windGustsKnots } ?: maxWind
+            val maxWave = dayHours.maxOfOrNull { it.waveHeightMeters } ?: 0.0
+            val avgPeriod = (dayHours.map { it.wavePeriodSeconds }.average() * 10.0).roundToInt() / 10.0
+            val maxProb = dayHours.maxOfOrNull { it.precipitationProbability } ?: 0
+            val totalRain = (dayHours.sumOf { it.rainMm } * 10.0).roundToInt() / 10.0
+            val hasStorm = dayHours.any { it.isThunderstorm }
+            val minVis = dayHours.minOfOrNull { it.visibilityKm } ?: 20.0
+            val minVisHour = dayHours.minByOrNull { it.visibilityKm } ?: dayHours.first()
+            val minTemp = dayHours.minOfOrNull { it.temperatureC } ?: 25.0
+            val maxTemp = dayHours.maxOfOrNull { it.temperatureC } ?: 30.0
+
+            val dayRating = evaluateMarineSafety(
+                maxWindKnots = maxWind,
+                maxGustKnots = maxGust,
+                maxWaveMeters = maxWave,
+                hasStorm = hasStorm,
+                maxPrecipProb = maxProb,
+                rainMm = dayHours.maxOfOrNull { it.rainMm } ?: 0.0,
+                minVisKm = minVis,
+                hasFog = dayHours.any { it.hasFog }
+            )
+
+            val ratingReason = when (dayRating) {
+                MarineSafetyRating.DANGER -> buildString {
+                    if (hasStorm) append("عواصف رعدية")
+                    if (maxGust > 22.0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("هبات ${String.format(Locale.US, "%.0f", maxGust)} عقدة")
+                    }
+                    if (maxWind > 18.0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("رياح ${String.format(Locale.US, "%.0f", maxWind)} عقدة")
+                    }
+                    if (maxWave > 1.5) {
+                        if (isNotEmpty()) append(" · ")
+                        append("موج ${String.format(Locale.US, "%.1f", maxWave)} م")
+                    }
+                    if (minVis < 1.5) {
+                        if (isNotEmpty()) append(" · ")
+                        append("ضباب/رؤية منخفضة")
+                    }
+                    if (isEmpty()) append("أمطار غزيرة أو اضطراب بحري شديد")
+                }
+                MarineSafetyRating.CAUTION -> buildString {
+                    if (maxWind >= 12.0) append("رياح نشطة حتى ${String.format(Locale.US, "%.0f", maxWind)} عقدة")
+                    if (maxWave >= 1.0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("موج يصل ${String.format(Locale.US, "%.1f", maxWave)} م")
+                    }
+                    if (maxGust >= 16.0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("هبّات ${String.format(Locale.US, "%.0f", maxGust)} عقدة")
+                    }
+                    if (maxProb >= 45 || totalRain >= 0.5) {
+                        if (isNotEmpty()) append(" · ")
+                        append("احتمال أمطار $maxProb%")
+                    }
+                    if (minVis < 6.0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("رؤية ${String.format(Locale.US, "%.1f", minVis)} كم")
+                    }
+                }.ifBlank { "حالة بحر متوسطة — التزم الحذر" }
+                MarineSafetyRating.SAFE -> "أجواء هادئة ومستقرة — ملائمة للإبحار والصيد"
+            }
+
+            DailyMarineForecast(
+                dayOffset = dayIndex,
+                dateIso = dateKey,
+                dayTitleAr = dayTitle,
+                dateShortLabel = dateShort,
+                maxWindKnots = (maxWind * 10.0).roundToInt() / 10.0,
+                avgWindKnots = avgWind,
+                windDirectionLabel = peakHour.windDirectionLabel,
+                windDirectionDeg = peakHour.windDirectionDeg,
+                maxGustKnots = (maxGust * 10.0).roundToInt() / 10.0,
+                maxWaveMeters = (maxWave * 10.0).roundToInt() / 10.0,
+                avgWavePeriodSeconds = avgPeriod,
+                maxPrecipProbability = maxProb,
+                totalRainMm = totalRain,
+                hasThunderstorm = hasStorm,
+                minVisibilityKm = minVis,
+                visibilityLabelAr = minVisHour.visibilityLabelAr,
+                minTempC = minTemp,
+                maxTempC = maxTemp,
+                rating = dayRating,
+                ratingSummaryAr = ratingReason,
+                morning = morningSummary,
+                evening = eveningSummary,
+                hourlyItems = dayHours
+            )
+        }
+    }
+
+    private fun summarizeDayPeriod(labelAr: String, slice: List<HourlyMarineForecast>): MarineDayPeriodSummary {
+        val avgWind = (slice.map { it.windKnots }.average() * 10.0).roundToInt() / 10.0
+        val maxWind = (slice.maxOf { it.windKnots } * 10.0).roundToInt() / 10.0
+        val peakWindHour = slice.maxByOrNull { it.windKnots } ?: slice.first()
+        val maxGust = (slice.maxOf { it.windGustsKnots } * 10.0).roundToInt() / 10.0
+        val maxWave = (slice.maxOf { it.waveHeightMeters } * 10.0).roundToInt() / 10.0
+        val avgPeriod = (slice.map { it.wavePeriodSeconds }.average() * 10.0).roundToInt() / 10.0
+        val maxProb = slice.maxOf { it.precipitationProbability }
+        val totalRain = (slice.sumOf { it.rainMm } * 10.0).roundToInt() / 10.0
+        val worstWeatherHour = slice.maxByOrNull { it.weatherCode } ?: slice.first()
+        val hasStorm = slice.any { it.isThunderstorm }
+        val minVis = slice.minOf { it.visibilityKm }
+        val minVisHour = slice.minByOrNull { it.visibilityKm } ?: slice.first()
+        val avgTemp = (slice.map { it.temperatureC }.average() * 10.0).roundToInt() / 10.0
+        val rating = evaluateMarineSafety(
+            maxWindKnots = maxWind,
+            maxGustKnots = maxGust,
+            maxWaveMeters = maxWave,
+            hasStorm = hasStorm,
+            maxPrecipProb = maxProb,
+            rainMm = slice.maxOf { it.rainMm },
+            minVisKm = minVis,
+            hasFog = slice.any { it.hasFog }
+        )
+        return MarineDayPeriodSummary(
+            labelAr = labelAr,
+            windKnots = avgWind,
+            maxWindKnots = maxWind,
+            windDirectionLabel = peakWindHour.windDirectionLabel,
+            windDirectionDeg = peakWindHour.windDirectionDeg,
+            windGustsKnots = maxGust,
+            waveHeightMeters = maxWave,
+            wavePeriodSeconds = avgPeriod,
+            precipitationProbability = maxProb,
+            rainMm = totalRain,
+            weatherCode = worstWeatherHour.weatherCode,
+            weatherDescriptionAr = worstWeatherHour.weatherDescriptionAr,
+            hasStorm = hasStorm,
+            visibilityKm = minVis,
+            visibilityLabelAr = minVisHour.visibilityLabelAr,
+            temperatureC = avgTemp,
+            rating = rating
+        )
+    }
+
+    private fun evaluateMarineSafety(
+        maxWindKnots: Double,
+        maxGustKnots: Double,
+        maxWaveMeters: Double,
+        hasStorm: Boolean,
+        maxPrecipProb: Int,
+        rainMm: Double,
+        minVisKm: Double,
+        hasFog: Boolean
+    ): MarineSafetyRating {
+        return when {
+            hasStorm ||
+                rainMm >= 4.0 ||
+                maxGustKnots > 22.0 ||
+                maxWindKnots > 18.0 ||
+                maxWaveMeters > 1.5 ||
+                minVisKm < 1.5 ||
+                hasFog -> MarineSafetyRating.DANGER
+            maxWindKnots >= 12.0 ||
+                maxGustKnots >= 16.0 ||
+                maxWaveMeters >= 1.0 ||
+                maxPrecipProb >= 45 ||
+                rainMm >= 0.5 ||
+                minVisKm < 6.0 -> MarineSafetyRating.CAUTION
+            else -> MarineSafetyRating.SAFE
+        }
+    }
 }
 
 class MarineEnvironmentRepository(context: Context) {
@@ -304,6 +600,9 @@ class MarineEnvironmentRepository(context: Context) {
     }
 
     suspend fun refreshWeatherFor48Hours(lat: Double, lon: Double): Result<OfflineMarineWeatherCache> =
+        refreshWeatherFor5Days(lat, lon)
+
+    suspend fun refreshWeatherFor5Days(lat: Double, lon: Double): Result<OfflineMarineWeatherCache> =
         withContext(Dispatchers.IO) {
             runCatching {
                 withTimeout(NETWORK_TIMEOUT_MS) {
@@ -313,11 +612,11 @@ class MarineEnvironmentRepository(context: Context) {
                         "?latitude=$latParam&longitude=$lonParam" +
                         "&hourly=wind_speed_10m,wind_direction_10m,temperature_2m,visibility,weather_code," +
                         "precipitation_probability,rain,wind_gusts_10m,surface_pressure" +
-                        "&wind_speed_unit=kn&forecast_hours=48&timezone=auto"
+                        "&wind_speed_unit=kn&forecast_days=5&timezone=auto"
                     val marineUrl = "https://marine-api.open-meteo.com/v1/marine" +
                         "?latitude=$latParam&longitude=$lonParam" +
-                        "&hourly=wave_height,wave_direction" +
-                        "&forecast_hours=48&timezone=auto"
+                        "&hourly=wave_height,wave_direction,wave_period" +
+                        "&forecast_days=5&timezone=auto"
 
                     val forecastJson = JSONObject(fetchText(forecastUrl))
                     val marineJson = runCatching { JSONObject(fetchText(marineUrl)) }.getOrNull()
@@ -337,9 +636,10 @@ class MarineEnvironmentRepository(context: Context) {
                     val marineHourly = marineJson?.optJSONObject("hourly")
                     val waves = marineHourly?.optJSONArray("wave_height")
                     val waveDirs = marineHourly?.optJSONArray("wave_direction")
+                    val wavePeriods = marineHourly?.optJSONArray("wave_period")
 
-                    val hours = mutableListOf<HourlyMarineForecast>()
-                    val count = minOf(times.length(), 48)
+                    val allHours = mutableListOf<HourlyMarineForecast>()
+                    val count = minOf(times.length(), 120)
                     for (i in 0 until count) {
                         val rawTime = times.optString(i, "")
                         val shortTime = if (rawTime.length >= 16) rawTime.substring(11, 16) else "+${i}س"
@@ -350,6 +650,7 @@ class MarineEnvironmentRepository(context: Context) {
                         val waveM = waves.safeOptDouble(i, estimateWaveFromWind(windKnots))
                         val waveDegRaw = waveDirs.safeOptDouble(i, windDegRaw)
                         val waveDeg = (((waveDegRaw % 360.0) + 360.0) % 360.0).roundToInt()
+                        val wavePeriodSec = wavePeriods.safeOptDouble(i, estimateWavePeriodSeconds(waveM))
 
                         val tempC = temps.safeOptDouble(i, 28.0)
                         val visMeters = visibilities.safeOptDouble(i, 20000.0).coerceAtLeast(0.0)
@@ -369,7 +670,7 @@ class MarineEnvironmentRepository(context: Context) {
                             tideCycle < -0.35 -> "جزر منخفض"
                             else -> "تيار معتدل"
                         }
-                        hours.add(
+                        allHours.add(
                             HourlyMarineForecast(
                                 hourOffset = i,
                                 timeLabel = shortTime,
@@ -389,19 +690,21 @@ class MarineEnvironmentRepository(context: Context) {
                                 precipitationProbability = precipProb,
                                 rainMm = rainMm,
                                 windGustsKnots = (gustKnots * 10.0).roundToInt() / 10.0,
-                                surfacePressureHpa = pressureHpa
+                                surfacePressureHpa = pressureHpa,
+                                wavePeriodSeconds = (wavePeriodSec * 10.0).roundToInt() / 10.0
                             )
                         )
                     }
 
-                    val first = hours.firstOrNull()
-                    val nextHigh = hours.firstOrNull { it.hourOffset > 0 && it.tidePhaseLabel == "مد مرتفع" }
-                    val nextLow = hours.firstOrNull { it.hourOffset > 0 && it.tidePhaseLabel == "جزر منخفض" }
-                    val maxWind48 = hours.maxOfOrNull { it.windKnots } ?: (first?.windKnots ?: 8.0)
-                    val maxWave48 = hours.maxOfOrNull { it.waveHeightMeters } ?: (first?.waveHeightMeters ?: 0.5)
-                    val maxGust48 = hours.maxOfOrNull { it.windGustsKnots } ?: (first?.windGustsKnots ?: 10.0)
-                    val maxProb48 = hours.maxOfOrNull { it.precipitationProbability } ?: (first?.precipitationProbability ?: 0)
-                    val minPress48 = hours.minOfOrNull { it.surfacePressureHpa } ?: (first?.surfacePressureHpa ?: 1013.0)
+                    val hours48Window = allHours.take(48)
+                    val first = allHours.firstOrNull()
+                    val nextHigh = hours48Window.firstOrNull { it.hourOffset > 0 && it.tidePhaseLabel == "مد مرتفع" }
+                    val nextLow = hours48Window.firstOrNull { it.hourOffset > 0 && it.tidePhaseLabel == "جزر منخفض" }
+                    val maxWind48 = hours48Window.maxOfOrNull { it.windKnots } ?: (first?.windKnots ?: 8.0)
+                    val maxWave48 = hours48Window.maxOfOrNull { it.waveHeightMeters } ?: (first?.waveHeightMeters ?: 0.5)
+                    val maxGust48 = hours48Window.maxOfOrNull { it.windGustsKnots } ?: (first?.windGustsKnots ?: 10.0)
+                    val maxProb48 = hours48Window.maxOfOrNull { it.precipitationProbability } ?: (first?.precipitationProbability ?: 0)
+                    val minPress48 = hours48Window.minOfOrNull { it.surfacePressureHpa } ?: (first?.surfacePressureHpa ?: 1013.0)
 
                     val fresh = OfflineMarineWeatherCache(
                         updatedAtEpochMs = System.currentTimeMillis(),
@@ -411,7 +714,7 @@ class MarineEnvironmentRepository(context: Context) {
                         summaryWaveMeters = first?.waveHeightMeters ?: 0.5,
                         nextHighTideLabel = "المد: ${nextHigh?.timeLabel ?: "--:--"}",
                         nextLowTideLabel = "الجزر: ${nextLow?.timeLabel ?: "--:--"}",
-                        hours48 = hours,
+                        hours48 = hours48Window,
                         isFallbackEstimate = false,
                         summaryWindDirDeg = first?.windDirectionDeg ?: 0,
                         summaryWaveDirAr = first?.waveDirectionLabel ?: "شمالي",
@@ -429,7 +732,8 @@ class MarineEnvironmentRepository(context: Context) {
                         summaryWeatherCode = first?.weatherCode ?: 0,
                         maxGust48Knots = maxGust48,
                         maxPrecipProb48 = maxProb48,
-                        minPressure48Hpa = minPress48
+                        minPressure48Hpa = minPress48,
+                        hours5Days = allHours
                     )
                     saveCachedWeather(fresh)
                     _weatherCache.value = fresh
@@ -840,8 +1144,9 @@ class MarineEnvironmentRepository(context: Context) {
     }
 
     private fun saveCachedWeather(cache: OfflineMarineWeatherCache) {
+        val allHours = cache.hours5Days.ifEmpty { cache.hours48 }
         val hoursArray = JSONArray()
-        for (h in cache.hours48) {
+        for (h in allHours) {
             hoursArray.put(
                 JSONObject().apply {
                     put("o", h.hourOffset)
@@ -851,6 +1156,7 @@ class MarineEnvironmentRepository(context: Context) {
                     put("wd", h.windDirectionLabel)
                     put("wdg", h.windDirectionDeg)
                     put("wh", h.waveHeightMeters)
+                    put("wp", h.wavePeriodSeconds)
                     put("wvd", h.waveDirectionLabel)
                     put("wvdg", h.waveDirectionDeg)
                     put("tmp", h.temperatureC)
@@ -902,21 +1208,22 @@ class MarineEnvironmentRepository(context: Context) {
         return runCatching {
             val json = JSONObject(raw)
             val arr = json.optJSONArray("hours") ?: JSONArray()
-            val hours = mutableListOf<HourlyMarineForecast>()
+            val allHours = mutableListOf<HourlyMarineForecast>()
             for (i in 0 until arr.length()) {
                 val item = arr.optJSONObject(i)
                 if (item != null) {
                     val visKm = item.optDouble("vis", 20.0)
                     val fog = item.optBoolean("fog", visKm < 2.0)
                     val windKnots = item.optDouble("wk", 8.0)
+                    val waveM = item.optDouble("wh", 0.5)
                     val wmoCode = item.optInt("wc", if (fog) 45 else 0)
-                    hours.add(
+                    allHours.add(
                         HourlyMarineForecast(
                             hourOffset = item.optInt("o", i),
                             timeLabel = item.optString("t", "+${i}س"),
                             windKnots = windKnots,
                             windDirectionLabel = item.optString("wd", "شمالي"),
-                            waveHeightMeters = item.optDouble("wh", 0.5),
+                            waveHeightMeters = waveM,
                             tidePhaseLabel = item.optString("td", "تيار معتدل"),
                             isoTime = item.optString("iso", ""),
                             windDirectionDeg = item.optInt("wdg", 0),
@@ -933,31 +1240,33 @@ class MarineEnvironmentRepository(context: Context) {
                             precipitationProbability = item.optInt("pp", 0),
                             rainMm = item.optDouble("rn", 0.0),
                             windGustsKnots = item.optDouble("wg", windKnots),
-                            surfacePressureHpa = item.optDouble("sp", 1013.0)
+                            surfacePressureHpa = item.optDouble("sp", 1013.0),
+                            wavePeriodSeconds = item.optDouble("wp", estimateWavePeriodSeconds(waveM))
                         )
                     )
                 }
             }
-            val first = hours.firstOrNull()
+            val hours48Window = allHours.take(48)
+            val first = allHours.firstOrNull()
             val maxWind = json.optDouble(
                 "mwk",
-                hours.maxOfOrNull { it.windKnots } ?: json.optDouble("swk", 8.0)
+                hours48Window.maxOfOrNull { it.windKnots } ?: json.optDouble("swk", 8.0)
             )
             val maxWave = json.optDouble(
                 "mwh",
-                hours.maxOfOrNull { it.waveHeightMeters } ?: json.optDouble("swh", 0.5)
+                hours48Window.maxOfOrNull { it.waveHeightMeters } ?: json.optDouble("swh", 0.5)
             )
             val maxGust = json.optDouble(
                 "mg48",
-                hours.maxOfOrNull { it.windGustsKnots } ?: json.optDouble("swg", maxWind)
+                hours48Window.maxOfOrNull { it.windGustsKnots } ?: json.optDouble("swg", maxWind)
             )
             val maxProb = json.optInt(
                 "mpp48",
-                hours.maxOfOrNull { it.precipitationProbability } ?: json.optInt("spp", 0)
+                hours48Window.maxOfOrNull { it.precipitationProbability } ?: json.optInt("spp", 0)
             )
             val minPress = json.optDouble(
                 "msp48",
-                hours.minOfOrNull { it.surfacePressureHpa } ?: json.optDouble("ssp", 1013.0)
+                hours48Window.minOfOrNull { it.surfacePressureHpa } ?: json.optDouble("ssp", 1013.0)
             )
             val sumVisKm = json.optDouble("svis", first?.visibilityKm ?: 20.0)
             val sumFog = json.optBoolean("sfog", first?.hasFog ?: (sumVisKm < 2.0))
@@ -970,7 +1279,7 @@ class MarineEnvironmentRepository(context: Context) {
                 summaryWaveMeters = json.optDouble("swh", 0.5),
                 nextHighTideLabel = json.optString("nh", "المد: 06:30"),
                 nextLowTideLabel = json.optString("nl", "الجزر: 12:45"),
-                hours48 = hours,
+                hours48 = hours48Window,
                 isFallbackEstimate = json.optBoolean("fallback", false),
                 summaryWindDirDeg = json.optInt("swdg", first?.windDirectionDeg ?: 45),
                 summaryWaveDirAr = json.optString("swvd", first?.waveDirectionLabel ?: "شمال شرقي"),
@@ -991,7 +1300,8 @@ class MarineEnvironmentRepository(context: Context) {
                 summaryWeatherCode = json.optInt("swc", first?.weatherCode ?: 0),
                 maxGust48Knots = maxGust,
                 maxPrecipProb48 = maxProb,
-                minPressure48Hpa = minPress
+                minPressure48Hpa = minPress,
+                hours5Days = allHours
             )
         }.getOrDefault(OfflineMarineWeatherCache())
     }
@@ -1004,7 +1314,7 @@ class MarineEnvironmentRepository(context: Context) {
         private const val KEY_OVERPASS_LAST_LON = "overpass_last_sync_lon"
 
         private const val OVERPASS_ENDPOINT = "https://overpass-api.de/api/interpreter"
-        private const val NETWORK_TIMEOUT_MS = 16_000L
+        private const val NETWORK_TIMEOUT_MS = 18_000L
         private const val OVERPASS_TIMEOUT_MS = 22_000L
         private const val OVERPASS_SYNC_COOLDOWN_MS = 12L * 3_600_000L
         private const val OVERPASS_MOVEMENT_THRESHOLD_METERS = 15_000.0
@@ -1022,6 +1332,10 @@ class MarineEnvironmentRepository(context: Context) {
 
         private fun estimateWaveFromWind(windKnots: Double): Double {
             return ((windKnots * 0.065).coerceIn(0.2, 3.8) * 10.0).roundToInt() / 10.0
+        }
+
+        private fun estimateWavePeriodSeconds(waveMeters: Double): Double {
+            return ((3.5 + waveMeters * 2.2).coerceIn(3.0, 14.0) * 10.0).roundToInt() / 10.0
         }
 
         fun wmoCodeToArabicLabel(code: Int): String {

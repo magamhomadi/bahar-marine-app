@@ -50,7 +50,7 @@ class OfflineGpsEngine(private val context: Context) {
     }
 
     @SuppressLint("MissingPermission")
-    fun observeMarineLocation(intervalMs: Long = 2000L, minDistanceM: Float = 3f): Flow<MarineLocationFix> =
+    fun observeMarineLocation(intervalMs: Long = 1000L, minDistanceM: Float = 0f): Flow<MarineLocationFix> =
         callbackFlow {
             fun emitLocation(loc: Location, source: String) {
                 if (loc.latitude == 0.0 && loc.longitude == 0.0) return
@@ -93,7 +93,9 @@ class OfflineGpsEngine(private val context: Context) {
 
             // 2. FusedLocationProvider secondary stream for quick lock & sensor fusion
             val fusedRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
+                .setMinUpdateIntervalMillis(intervalMs.coerceAtLeast(500L))
                 .setMinUpdateDistanceMeters(minDistanceM)
+                .setMaxUpdateDelayMillis(0L)
                 .setWaitForAccurateLocation(false)
                 .build()
 

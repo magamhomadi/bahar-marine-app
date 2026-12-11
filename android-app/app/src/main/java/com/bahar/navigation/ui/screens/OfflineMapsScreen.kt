@@ -22,11 +22,13 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -67,40 +69,43 @@ fun OfflineMapsScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var isClearingCache by remember { mutableStateOf(false) }
-    var autoBrowseCacheMb by remember { mutableStateOf(0f) }
+    var tileCacheMb by remember { mutableFloatStateOf(0f) }
+    var importedChartsMb by remember { mutableFloatStateOf(0f) }
 
-    fun refreshAutoBrowseCacheSize(onDone: (() -> Unit)? = null) {
+    fun refreshActualCacheSizes(onDone: (() -> Unit)? = null) {
         scope.launch {
-            val explicitBytes = if (autoCacheState.stage == AutoCacheStage.READY) {
-                (autoCacheState.sizeMb * 1024f * 1024f).toLong()
-            } else {
-                0L
+            val (tilesBytes, chartsBytes) = withContext(Dispatchers.IO) {
+                MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(context) to
+                    MapLibreNetworkConfig.getImportedChartsSizeBytes(context)
             }
-            val bytes = withContext(Dispatchers.IO) {
-                MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(context, explicitBytes)
-            }
-            autoBrowseCacheMb = bytes / (1024f * 1024f)
+            tileCacheMb = tilesBytes / (1024f * 1024f)
+            importedChartsMb = chartsBytes / (1024f * 1024f)
             onDone?.invoke()
         }
     }
 
-    LaunchedEffect(autoCacheState.stage, autoCacheState.sizeMb) {
-        val explicitBytes = if (autoCacheState.stage == AutoCacheStage.READY) {
-            (autoCacheState.sizeMb * 1024f * 1024f).toLong()
-        } else {
-            0L
+    LaunchedEffect(
+        autoCacheState.stage,
+        autoCacheState.progressPercent,
+        autoCacheState.sizeMb,
+        regions.size
+    ) {
+        val (tilesBytes, chartsBytes) = withContext(Dispatchers.IO) {
+            MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(context) to
+                MapLibreNetworkConfig.getImportedChartsSizeBytes(context)
         }
-        val bytes = withContext(Dispatchers.IO) {
-            MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(context, explicitBytes)
-        }
-        autoBrowseCacheMb = bytes / (1024f * 1024f)
+        tileCacheMb = tilesBytes / (1024f * 1024f)
+        importedChartsMb = chartsBytes / (1024f * 1024f)
     }
+
+    val totalActualCacheMb = tileCacheMb + importedChartsMb
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) {
             offlineMapManager.importLocalChartFromUri(uri) {
+                refreshActualCacheSizes()
                 onOpenMapTab()
             }
         }
@@ -111,7 +116,7 @@ fun OfflineMapsScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 1. حالة الخريطة التلقائية المحفوظة لمنطقة الصياد + زر التحديث الفوري عبر OfflineManager
+        // 1. خريطة الساحل الأوفلاين (30 كم عبر OkHttpClient) + حجم الكاش الفعلي على الهاتف
         item {
             Card(
                 modifier = Modifier
@@ -132,17 +137,17 @@ fun OfflineMapsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "خريطة منطقتي (أوفلاين)",
+                            text = "خريطة الساحل الأوفلاين (30 كم)",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier.weight(1f)
                         )
                         Text(
                             text = when (autoCacheState.stage) {
-                                AutoCacheStage.READY -> "الخريطة محفوظة ✓"
+                                AutoCacheStage.READY -> "محفوظة ✓"
                                 AutoCacheStage.CACHING -> "${autoCacheState.progressPercent}%"
-                                AutoCacheStage.ERROR -> "غير محفوظة"
-                                AutoCacheStage.IDLE -> "غير محفوظة"
+                                AutoCacheStage.ERROR -> "لم يكتمل"
+                                AutoCacheStage.IDLE -> if (tileCacheMb >= 0.1f) "كاش متاح" else "غير محفوظة"
                             },
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.labelLarge,
@@ -154,8 +159,44 @@ fun OfflineMapsScreen(
                         )
                     }
 
+                    // Actual Device Cache Size Banner
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "حجم الكاش الفعلي على الهاتف:",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "${"%.1f".format(totalActualCacheMb)} ميجابايت",
+                                    fontFamily = FontFamily.Monospace,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Text(
+                                text = "كاش البلاطات: ${"%.1f".format(tileCacheMb)} MB · ملفات MBTiles/PMTiles: ${"%.1f".format(importedChartsMb)} MB",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
                     Text(
-                        text = "تحفظ خريطة السواحل والمدن (OpenFreeMap) لنطاق 35 كم حول موقعك (مستويات 8–13، حتى 1500 بلاطة) للعمل بدون إنترنت.",
+                        text = "يحفظ القمر الصناعي وعلامات البحر OpenSeaMap وتسميات الساحل لنطاق 30 كم داخل كاش التطبيق عبر OkHttp بمعدل هادئ (3 طلبات/ثانية) لتعمل الخريطة بالكامل بدون إنترنت.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -176,20 +217,33 @@ fun OfflineMapsScreen(
                             progress = { (autoCacheState.progressPercent / 100f).coerceIn(0f, 1f) },
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Text(
-                            text = autoCacheState.statusLabelAr.ifBlank { "جارٍ حفظ خريطة الساحل..." },
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                            fontWeight = FontWeight.SemiBold
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = autoCacheState.statusLabelAr.ifBlank { "جارٍ تحميل البلاطات..." },
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "${"%.1f".format(autoCacheState.sizeMb)} MB",
+                                fontFamily = FontFamily.Monospace,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     } else if (autoCacheState.stage == AutoCacheStage.READY) {
-                        val sizeText = "%.1f".format(autoCacheState.sizeMb)
+                        val sizeText = "%.1f".format(maxOf(autoCacheState.sizeMb, tileCacheMb))
                         val tilesCount = autoCacheState.completedTiles
                         Text(
                             text = if (tilesCount > 0L) {
-                                "الحجم المحفوظ: $sizeText ميجابايت ($tilesCount بلاطة خريطة محققة)"
+                                "تم حفظ $tilesCount بلاطة خريطة ($sizeText ميجابايت في الكاش)"
                             } else {
-                                "الحجم المحفوظ: $sizeText ميجابايت"
+                                "الحجم المحفوظ في الكاش: $sizeText ميجابايت"
                             },
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
@@ -231,9 +285,9 @@ fun OfflineMapsScreen(
                     ) {
                         Text(
                             text = if (autoCacheState.stage == AutoCacheStage.CACHING) {
-                                "جارٍ حفظ خريطة الساحل (${autoCacheState.progressPercent}%)..."
+                                "جارٍ التحميل (${autoCacheState.progressPercent}%)..."
                             } else {
-                                "حفظ خريطة الساحل الآن (أوفلاين)"
+                                "تحميل خريطة منطقتي (30 كم)"
                             },
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
@@ -257,7 +311,7 @@ fun OfflineMapsScreen(
                         ) {
                             Text("إيقاف التحميل", fontWeight = FontWeight.SemiBold)
                         }
-                    } else if (autoCacheState.stage == AutoCacheStage.READY) {
+                    } else if (autoCacheState.stage == AutoCacheStage.READY || tileCacheMb >= 0.1f) {
                         OutlinedButton(
                             onClick = {
                                 offlineMapManager.setActiveChart(null)
@@ -280,7 +334,7 @@ fun OfflineMapsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "الخرائط المخزنة تلقائياً: ${"%.1f".format(autoBrowseCacheMb)} ميجابايت",
+                            text = "حجم كاش البلاطات الفعلي: ${"%.1f".format(tileCacheMb)} ميجابايت",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface,
@@ -289,12 +343,13 @@ fun OfflineMapsScreen(
                                 .padding(end = 8.dp)
                         )
                         OutlinedButton(
-                            enabled = !isClearingCache,
+                            enabled = !isClearingCache && autoCacheState.stage != AutoCacheStage.CACHING,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 isClearingCache = true
                                 MapLibreNetworkConfig.clearAutoCachedMaps(context) {
-                                    refreshAutoBrowseCacheSize {
+                                    autoCacheManager.resetCacheMetadataAfterClear()
+                                    refreshActualCacheSizes {
                                         isClearingCache = false
                                     }
                                 }
@@ -306,7 +361,7 @@ fun OfflineMapsScreen(
                             modifier = Modifier.defaultMinSize(minHeight = 40.dp)
                         ) {
                             Text(
-                                text = if (isClearingCache) "جارٍ المسح..." else "مسح الذاكرة المؤقتة",
+                                text = if (isClearingCache) "جارٍ المسح..." else "مسح الكاش",
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
@@ -317,7 +372,7 @@ fun OfflineMapsScreen(
             }
         }
 
-        // 2. قسم منظم لاستيراد ملف خريطة من الهاتف (.mbtiles / .pmtiles)
+        // 2. استيراد ملف خريطة من الهاتف (.mbtiles / .pmtiles) بنسخه لمجلد التطبيق الداخلي أولاً
         item {
             Card(
                 modifier = Modifier
@@ -330,12 +385,12 @@ fun OfflineMapsScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "استيراد ملف خريطة من الهاتف",
+                        text = "استيراد ملف .mbtiles أو .pmtiles",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold
                     )
                     Text(
-                        text = "يمكنك استيراد خرائطك البحرية الجاهزة بصيغة .mbtiles أو .pmtiles مباشرة من ذاكرة الهاتف للعمل بدون إنترنت.",
+                        text = "يتم نسخ الملف المختار إلى مجلد التطبيق الداخلي أولاً وفحص صلاحيته ليفتح فوراً أوفلاين حتى لو نقلت الملف الأصلي أو حذفته.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -354,9 +409,9 @@ fun OfflineMapsScreen(
                     ) {
                         Text(
                             text = if (isImporting) {
-                                "جارٍ نسخ وفحص ملف الخريطة..."
+                                "جارٍ نسخ الملف لمجلد التطبيق وفحصه..."
                             } else {
-                                "استيراد ملف خريطة من الهاتف (.mbtiles / .pmtiles)"
+                                "استيراد ملف .mbtiles / .pmtiles من الهاتف"
                             },
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,
@@ -404,7 +459,7 @@ fun OfflineMapsScreen(
         if (regions.isNotEmpty()) {
             item {
                 Text(
-                    text = "ملفات الخرائط المستوردة على جهازك (${regions.size})",
+                    text = "ملفات الخرائط المستوردة بذاكرة التطبيق (${regions.size})",
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.padding(horizontal = 4.dp)
@@ -477,6 +532,7 @@ fun OfflineMapsScreen(
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                     offlineMapManager.deleteChart(region.id)
+                                    refreshActualCacheSizes()
                                 },
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     contentColor = MaterialTheme.colorScheme.error

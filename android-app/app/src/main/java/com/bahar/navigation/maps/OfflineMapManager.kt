@@ -302,8 +302,8 @@ class OfflineMapManager(context: Context) {
     /**
      * Imports a `.mbtiles` or `.pmtiles` document selected via ActivityResultContracts.OpenDocument.
      * Never reads `uri.path` directly: copies content via `contentResolver.openInputStream(uri)`
-     * to `File(context.filesDir, "maps/imported_map.mbtiles")` (or `.pmtiles`), then inspects the
-     * first 16 bytes (Magic Header: `"SQLite format 3"` or `"PMTiles"`) before validating.
+     * into internal `filesDir/maps/` first, then inspects the first 16 bytes (Magic Header:
+     * `"SQLite format 3"` or `"PMTiles"`) before validating and registering.
      */
     fun importLocalChartFromUri(uri: Uri, onImportedSuccess: () -> Unit = {}) {
         _importErrorMessage.value = null
@@ -317,23 +317,24 @@ class OfflineMapManager(context: Context) {
                 resolvedName.endsWith(".pmtiles", ignoreCase = true) -> "pmtiles"
                 else -> "tmp"
             }
-            val copiedFile = File(mapsDir, "imported_map.$initialExt")
+            val stamp = System.currentTimeMillis()
+            val stagingFile = File(mapsDir, "import_stage_$stamp.$initialExt")
 
             val result = runCatching {
                 appContext.contentResolver.openInputStream(uri)?.use { input ->
-                    FileOutputStream(copiedFile, false).use { output ->
+                    FileOutputStream(stagingFile, false).use { output ->
                         input.copyTo(output, bufferSize = 32 * 1024)
                         output.flush()
                         runCatching { output.fd.sync() }
                     }
                 } ?: error("تعذر فتح الملف المختار عبر مزوّد التخزين")
 
-                if (!copiedFile.exists() || copiedFile.length() < 16L) {
-                    error("الملف المختار فارغ أو غير مكتمل (${copiedFile.length()} بايت)")
+                if (!stagingFile.exists() || stagingFile.length() < 16L) {
+                    error("الملف المختار فارغ أو غير مكتمل (${stagingFile.length()} بايت)")
                 }
 
                 // Check the first 16 bytes (Magic Header) before judging corruption
-                val detectedFormat = LocalMapStyles.detectChartFormat(copiedFile)
+                val detectedFormat = LocalMapStyles.detectChartFormat(stagingFile)
                 val ext = when (detectedFormat) {
                     LocalMapStyles.ChartFormat.MBTILES -> "mbtiles"
                     LocalMapStyles.ChartFormat.PMTILES -> "pmtiles"
@@ -342,20 +343,22 @@ class OfflineMapManager(context: Context) {
                     )
                 }
 
-                val destFile = File(mapsDir, "imported_map.$ext")
-                if (copiedFile.absolutePath != destFile.absolutePath) {
+                val displayTitle = ensureCleanDisplayTitle(resolvedName, ext)
+                val destFileName = buildUniqueInternalFileName(displayTitle, ext, stamp)
+                val destFile = File(mapsDir, destFileName)
+                if (stagingFile.absolutePath != destFile.absolutePath) {
                     if (destFile.exists()) destFile.delete()
-                    if (!copiedFile.renameTo(destFile)) {
-                        copiedFile.copyTo(destFile, overwrite = true)
-                        copiedFile.delete()
+                    if (!stagingFile.renameTo(destFile)) {
+                        stagingFile.copyTo(destFile, overwrite = true)
+                        stagingFile.delete()
                     }
                 }
 
                 if (!LocalMapStyles.isValidLocalChartFile(destFile)) {
+                    destFile.delete()
                     error("تعذر فتح ملف الخريطة؛ قد يكون الملف تالفاً أو غير مكتمل")
                 }
 
-                val displayTitle = ensureCleanDisplayTitle(resolvedName, ext)
                 prefs.edit().putString("$KEY_DISPLAY_NAME_PREFIX${destFile.name}", displayTitle).apply()
                 setActiveChart(destFile.name)
 
@@ -363,7 +366,7 @@ class OfflineMapManager(context: Context) {
                 val importedEntry = CoastalChartRegion(
                     id = "local_${destFile.name.hashCode()}",
                     titleAr = displayTitle,
-                    subtitleAr = "ملف خريطة محلي ($formatLabel) · مستورد من الهاتف",
+                    subtitleAr = "ملف خريطة محلي ($formatLabel) · محفوظ بذاكرة التطبيق الداخلية",
                     fileName = destFile.name,
                     estimatedSizeMb = (destFile.length() / (1024f * 1024f)).coerceAtLeast(0.01f),
                     defaultUrl = "",
@@ -378,13 +381,29 @@ class OfflineMapManager(context: Context) {
 
             _isImporting.value = false
             result.onFailure { err ->
-                copiedFile.delete()
+                stagingFile.delete()
                 _importErrorMessage.value = err.localizedMessage ?: "تعذر استيراد ملف الخريطة"
             }.onSuccess {
                 withContext(Dispatchers.Main) {
                     onImportedSuccess()
                 }
             }
+        }
+    }
+
+    private fun buildUniqueInternalFileName(displayTitle: String, ext: String, stamp: Long): String {
+        val rawBase = displayTitle
+            .removeSuffix(".$ext")
+            .removeSuffix(".${ext.uppercase()}")
+            .replace(Regex("[^a-zA-Z0-9_\\-\\u0600-\\u06FF]+"), "_")
+            .trim('_')
+            .take(40)
+            .ifBlank { "imported_chart" }
+        val candidate = File(mapsDir, "$rawBase.$ext")
+        return if (!candidate.exists()) {
+            candidate.name
+        } else {
+            "${rawBase}_$stamp.$ext"
         }
     }
 

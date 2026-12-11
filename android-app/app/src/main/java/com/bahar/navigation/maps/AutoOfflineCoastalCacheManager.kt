@@ -15,17 +15,15 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import org.json.JSONObject
-import org.maplibre.android.geometry.LatLng
-import org.maplibre.android.geometry.LatLngBounds
-import org.maplibre.android.offline.OfflineManager
-import org.maplibre.android.offline.OfflineRegion
-import org.maplibre.android.offline.OfflineRegionError
-import org.maplibre.android.offline.OfflineRegionStatus
-import org.maplibre.android.offline.OfflineTilePyramidRegionDefinition
-import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.floor
+import kotlin.math.ln
 import kotlin.math.roundToInt
+import kotlin.math.tan
 
 enum class AutoCacheStage {
     IDLE,
@@ -42,7 +40,8 @@ data class AutoCacheUiState(
     val centerLat: Double? = null,
     val centerLon: Double? = null,
     val statusLabelAr: String = "",
-    val errorReasonAr: String? = null
+    val errorReasonAr: String? = null,
+    val totalTiles: Long = 0L
 )
 
 class AutoOfflineCoastalCacheManager(context: Context) {
@@ -70,19 +69,7 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     private var lastRequestedNight: Boolean = false
 
     @Volatile
-    private var activeOfflineRegion: OfflineRegion? = null
-
-    @Volatile
-    private var watchdogJob: Job? = null
-
-    @Volatile
-    private var lastProgressTimestampMs: Long = 0L
-
-    @Volatile
-    private var lastCompletedResources: Long = 0L
-
-    @Volatile
-    private var lastRequiredResources: Long = 0L
+    private var activeDownloadJob: Job? = null
 
     @Volatile
     private var activeDownloadAttemptId: Int = 0
@@ -113,91 +100,63 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     }
 
     fun verifyExistingOfflineCache() {
-        runCatching {
+        scope.launch {
             MapLibreNetworkConfig.ensureConfigured(appContext)
-            val offlineManager = OfflineManager.getInstance(appContext)
-            offlineManager.setOfflineMapboxTileCountLimit(MAX_TILES_PER_DOWNLOAD)
+            val diskBytes = MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(appContext)
+            val savedTs = prefs.getLong(KEY_LAST_CACHE_TS, 0L)
+            val savedLat = prefs.getFloat(KEY_LAST_LAT, Float.NaN).toDouble().takeIf { !it.isNaN() }
+            val savedLon = prefs.getFloat(KEY_LAST_LON, Float.NaN).toDouble().takeIf { !it.isNaN() }
+            val savedTiles = prefs.getLong(KEY_LAST_TILE_COUNT, 0L)
 
-            offlineManager.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
-                override fun onList(offlineRegions: Array<OfflineRegion>?) {
-                    val regions = offlineRegions ?: emptyArray()
-                    var matchingAuto: OfflineRegion? = null
-                    var metaLat: Double? = null
-                    var metaLon: Double? = null
-
-                    for (r in regions) {
-                        val meta = runCatching { String(r.metadata, Charsets.UTF_8) }.getOrDefault("")
-                        if (meta.contains("bahar_auto_openfreemap")) {
-                            matchingAuto = r
-                            runCatching {
-                                val obj = JSONObject(meta)
-                                metaLat = obj.optDouble("lat").takeIf { !it.isNaN() }
-                                metaLon = obj.optDouble("lon").takeIf { !it.isNaN() }
-                            }
-                        }
-                    }
-
-                    if (matchingAuto == null) {
-                        verifiedExistingCache = false
-                        if (!cachingInProgress) {
-                            _state.value = AutoCacheUiState()
-                        }
-                        return
-                    }
-
-                    matchingAuto.getStatus(object : OfflineRegion.OfflineRegionStatusCallback {
-                        override fun onStatus(status: OfflineRegionStatus?) {
-                            val reallyComplete = status != null &&
-                                status.isComplete &&
-                                status.requiredResourceCount > 0L &&
-                                status.completedResourceCount >= status.requiredResourceCount &&
-                                status.completedTileCount > 0L &&
-                                status.completedResourceSize > MIN_VALID_CACHE_BYTES
-                            if (reallyComplete && status != null) {
-                                verifiedExistingCache = true
-                                val mb = status.completedResourceSize / (1024f * 1024f)
-                                if (!cachingInProgress) {
-                                    _state.value = AutoCacheUiState(
-                                        stage = AutoCacheStage.READY,
-                                        progressPercent = 100,
-                                        sizeMb = mb,
-                                        completedTiles = status.completedTileCount,
-                                        centerLat = metaLat,
-                                        centerLon = metaLon,
-                                        statusLabelAr = "الخريطة محفوظة ✓"
-                                    )
-                                }
-                            } else {
-                                verifiedExistingCache = false
-                                if (!cachingInProgress) {
-                                    _state.value = AutoCacheUiState()
-                                }
-                            }
-                        }
-
-                        override fun onError(error: String?) {
-                            verifiedExistingCache = false
-                            if (!cachingInProgress) {
-                                _state.value = AutoCacheUiState()
-                            }
-                        }
-                    })
+            if (diskBytes >= MIN_VALID_CACHE_BYTES && savedTs > 0L) {
+                verifiedExistingCache = true
+                val mb = diskBytes / (1024f * 1024f)
+                if (!cachingInProgress) {
+                    _state.value = AutoCacheUiState(
+                        stage = AutoCacheStage.READY,
+                        progressPercent = 100,
+                        sizeMb = mb,
+                        completedTiles = savedTiles,
+                        totalTiles = savedTiles,
+                        centerLat = savedLat,
+                        centerLon = savedLon,
+                        statusLabelAr = "الخريطة محفوظة في الكاش ✓",
+                        errorReasonAr = null
+                    )
                 }
-
-                override fun onError(error: String) {
-                    verifiedExistingCache = false
-                    if (!cachingInProgress) {
-                        _state.value = AutoCacheUiState()
-                    }
+            } else {
+                verifiedExistingCache = false
+                if (!cachingInProgress) {
+                    _state.value = AutoCacheUiState(
+                        sizeMb = diskBytes / (1024f * 1024f)
+                    )
                 }
-            })
+            }
+        }
+    }
+
+    fun resetCacheMetadataAfterClear() {
+        prefs.edit()
+            .remove(KEY_LAST_CACHE_TS)
+            .remove(KEY_LAST_TILE_COUNT)
+            .apply()
+        verifiedExistingCache = false
+        if (!cachingInProgress) {
+            _state.value = AutoCacheUiState(
+                stage = AutoCacheStage.IDLE,
+                progressPercent = 0,
+                sizeMb = 0f,
+                completedTiles = 0L,
+                totalTiles = 0L,
+                statusLabelAr = "",
+                errorReasonAr = null
+            )
         }
     }
 
     /**
-     * Downloads and caches a 35 km coastal bounding box (zoom 8.0..13.0, max 1500 tiles)
-     * using OpenFreeMap Liberty vector style (`https://tiles.openfreemap.org/styles/liberty`)
-     * with strict stall/error timeouts so the UI never hangs at 0%.
+     * Downloads and caches tiles for a 30 km coastal region directly through the shared
+     * MapLibre OkHttpClient (3 requests/sec) with true 0%..100% progress into filesDir/map_cache.
      */
     fun ensureCoastalRegionCached(
         centerLat: Double,
@@ -212,14 +171,12 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         lastRequestedLon = centerLon
         lastRequestedNight = isNightAmoled
 
-        val styleUrl = styleUrlForTheme(isNightAmoled)
-
         if (!forceRetry) {
             val lastLat = prefs.getFloat(KEY_LAST_LAT, Float.NaN).toDouble()
             val lastLon = prefs.getFloat(KEY_LAST_LON, Float.NaN).toDouble()
-            val lastStyle = prefs.getString(KEY_LAST_STYLE, "") ?: ""
+            val lastTs = prefs.getLong(KEY_LAST_CACHE_TS, 0L)
 
-            if (verifiedExistingCache && lastStyle == styleUrl && !lastLat.isNaN() && !lastLon.isNaN()) {
+            if (verifiedExistingCache && lastTs > 0L && !lastLat.isNaN() && !lastLon.isNaN()) {
                 val movedMeters = OfflineGpsEngine.distanceMeters(lastLat, lastLon, centerLat, centerLon)
                 if (movedMeters < RECACHE_THRESHOLD_METERS) {
                     return
@@ -229,73 +186,59 @@ class AutoOfflineCoastalCacheManager(context: Context) {
 
         if (!isOnline()) {
             if (!verifiedExistingCache || forceRetry) {
+                val existingBytes = MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(appContext)
                 _state.value = AutoCacheUiState(
                     stage = AutoCacheStage.ERROR,
                     progressPercent = 0,
+                    sizeMb = existingBytes / (1024f * 1024f),
                     centerLat = centerLat,
                     centerLon = centerLon,
                     statusLabelAr = "تعذر تحديث الخريطة بدون إنترنت",
-                    errorReasonAr = "لا يوجد اتصال بالشبكة لتحميل المنطقة"
+                    errorReasonAr = "لا يوجد اتصال بالشبكة لتحميل المنطقة (30 كم)"
                 )
             }
             return
         }
 
+        val okHttpClient = MapLibreNetworkConfig.getOkHttpClient(appContext)
+        if (okHttpClient == null) {
+            _state.value = AutoCacheUiState(
+                stage = AutoCacheStage.ERROR,
+                progressPercent = 0,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                statusLabelAr = "تعذر تهيئة محرك التحميل",
+                errorReasonAr = "لم يتمكن النظام من تجهيز ذاكرة التخزين المؤقت للخرائط"
+            )
+            return
+        }
+
         cachingInProgress = true
         val attemptId = ++activeDownloadAttemptId
-        lastCompletedResources = 0L
-        lastRequiredResources = 0L
-        lastProgressTimestampMs = System.currentTimeMillis()
         verifiedExistingCache = false
+        activeDownloadJob?.cancel()
 
+        val initialMb = MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(appContext) / (1024f * 1024f)
         _state.value = AutoCacheUiState(
             stage = AutoCacheStage.CACHING,
             progressPercent = 0,
+            sizeMb = initialMb,
+            completedTiles = 0L,
+            totalTiles = 0L,
             centerLat = centerLat,
             centerLon = centerLon,
-            statusLabelAr = "جارٍ تجهيز حفظ خريطة الساحل...",
+            statusLabelAr = "جارٍ تجهيز قائمة بلاطات الساحل (30 كم)...",
             errorReasonAr = null
         )
 
-        MapLibreNetworkConfig.ensureConfigured(appContext)
-        val offlineManager = OfflineManager.getInstance(appContext)
-        offlineManager.setOfflineMapboxTileCountLimit(MAX_TILES_PER_DOWNLOAD)
-
-        offlineManager.listOfflineRegions(object : OfflineManager.ListOfflineRegionsCallback {
-            override fun onList(offlineRegions: Array<OfflineRegion>?) {
-                if (!cachingInProgress || attemptId != activeDownloadAttemptId) return
-                val toDelete = (offlineRegions ?: emptyArray()).filter { r ->
-                    val metaStr = runCatching { String(r.metadata, Charsets.UTF_8) }.getOrDefault("")
-                    metaStr.contains("bahar_auto_")
-                }
-                if (toDelete.isEmpty()) {
-                    startRegionDownload(offlineManager, centerLat, centerLon, styleUrl, attemptId)
-                    return
-                }
-                val remaining = AtomicInteger(toDelete.size)
-                for (r in toDelete) {
-                    r.delete(object : OfflineRegion.OfflineRegionDeleteCallback {
-                        override fun onDelete() {
-                            if (remaining.decrementAndGet() == 0 && cachingInProgress && attemptId == activeDownloadAttemptId) {
-                                startRegionDownload(offlineManager, centerLat, centerLon, styleUrl, attemptId)
-                            }
-                        }
-
-                        override fun onError(error: String) {
-                            Log.w(TAG, "Failed deleting previous auto region: $error")
-                            if (remaining.decrementAndGet() == 0 && cachingInProgress && attemptId == activeDownloadAttemptId) {
-                                startRegionDownload(offlineManager, centerLat, centerLon, styleUrl, attemptId)
-                            }
-                        }
-                    })
-                }
-            }
-
-            override fun onError(error: String) {
-                if (!cachingInProgress || attemptId != activeDownloadAttemptId) return
-                startRegionDownload(offlineManager, centerLat, centerLon, styleUrl, attemptId)
-            }
-        })
+        activeDownloadJob = scope.launch {
+            startOkHttpTileDownload(
+                client = okHttpClient,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                attemptId = attemptId
+            )
+        }
     }
 
     fun retryLastDownload() {
@@ -306,32 +249,31 @@ class AutoOfflineCoastalCacheManager(context: Context) {
 
     fun cancelActiveDownload() {
         activeDownloadAttemptId++
-        watchdogJob?.cancel()
-        watchdogJob = null
-        runCatching { activeOfflineRegion?.setDownloadState(OfflineRegion.STATE_INACTIVE) }
-        activeOfflineRegion = null
+        activeDownloadJob?.cancel()
+        activeDownloadJob = null
         if (cachingInProgress) {
             cachingInProgress = false
+            val diskMb = runCatching {
+                MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(appContext) / (1024f * 1024f)
+            }.getOrDefault(0f)
             _state.value = AutoCacheUiState(
                 stage = AutoCacheStage.ERROR,
                 progressPercent = 0,
+                sizeMb = diskMb,
                 centerLat = lastRequestedLat,
                 centerLon = lastRequestedLon,
                 statusLabelAr = "تم إيقاف التحميل",
-                errorReasonAr = "تم إلغاء حفظ خريطة الساحل. يمكنك إعادة المحاولة في أي وقت."
+                errorReasonAr = "تم إلغاء تحميل خريطة الساحل (30 كم). يمكنك المتابعة لاحقاً."
             )
         }
     }
 
-    private fun startRegionDownload(
-        offlineManager: OfflineManager,
+    private suspend fun startOkHttpTileDownload(
+        client: OkHttpClient,
         centerLat: Double,
         centerLon: Double,
-        styleUrl: String,
         attemptId: Int
     ) {
-        if (!cachingInProgress || attemptId != activeDownloadAttemptId) return
-
         val dLat = AUTO_RADIUS_METERS / 111_320.0
         val cosLat = cos(Math.toRadians(centerLat)).coerceAtLeast(0.25)
         val dLon = AUTO_RADIUS_METERS / (111_320.0 * cosLat)
@@ -341,220 +283,293 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         val east = (centerLon + dLon).coerceIn(-179.9, 179.9)
         val west = (centerLon - dLon).coerceIn(-179.9, 179.9)
 
-        val bounds = LatLngBounds.Builder()
-            .include(LatLng(north, east))
-            .include(LatLng(south, west))
-            .build()
+        // Optional: cache OpenFreeMap TileJSON & resolve vector template URL
+        val vectorTileTemplate = fetchAndCacheVectorTileTemplate(client)
 
-        val pixelRatio = appContext.resources.displayMetrics.density.coerceIn(1.0f, 2.0f)
-        val definition = OfflineTilePyramidRegionDefinition(
-            styleUrl,
-            bounds,
-            MIN_AUTO_ZOOM,
-            MAX_AUTO_ZOOM,
-            pixelRatio,
-            false
+        val downloadUrls = buildTileDownloadPlan(
+            centerLat = centerLat,
+            centerLon = centerLon,
+            north = north,
+            south = south,
+            east = east,
+            west = west,
+            vectorTileTemplate = vectorTileTemplate
         )
 
-        val metaJson = JSONObject().apply {
-            put("kind", "bahar_auto_openfreemap_35km")
-            put("lat", centerLat)
-            put("lon", centerLon)
-            put("ts", System.currentTimeMillis())
-        }.toString().toByteArray(Charsets.UTF_8)
+        if (!cachingInProgress || attemptId != activeDownloadAttemptId) return
+
+        val totalTiles = downloadUrls.size.toLong()
+        if (totalTiles <= 0L) {
+            failDownload(
+                attemptId = attemptId,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                statusLabel = "تعذر تجهيز نطاق البلاطات",
+                errorReason = "لم يتم إنشاء أي بلاطات للنطاق المطلوب"
+            )
+            return
+        }
 
         _state.value = AutoCacheUiState(
             stage = AutoCacheStage.CACHING,
             progressPercent = 0,
+            sizeMb = MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(appContext) / (1024f * 1024f),
+            completedTiles = 0L,
+            totalTiles = totalTiles,
             centerLat = centerLat,
             centerLon = centerLon,
-            statusLabelAr = "جارٍ حفظ خريطة الساحل...",
+            statusLabelAr = "بدأ التحميل 0% (0 / $totalTiles)",
             errorReasonAr = null
         )
 
-        startWatchdog(attemptId, centerLat, centerLon)
+        var processedCount = 0L
+        var cachedOrOkCount = 0L
+        var networkFetchCount = 0L
+        var networkErrorCount = 0L
 
-        offlineManager.createOfflineRegion(
-            definition,
-            metaJson,
-            object : OfflineManager.CreateOfflineRegionCallback {
-                override fun onCreate(offlineRegion: OfflineRegion) {
-                    if (!cachingInProgress || attemptId != activeDownloadAttemptId) {
-                        offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE)
-                        return
-                    }
-                    activeOfflineRegion = offlineRegion
-                    offlineRegion.setObserver(object : OfflineRegion.OfflineRegionObserver {
-                        override fun onStatusChanged(status: OfflineRegionStatus) {
-                            if (!cachingInProgress || attemptId != activeDownloadAttemptId) return
+        for (tileUrl in downloadUrls) {
+            if (!cachingInProgress || attemptId != activeDownloadAttemptId) return
 
-                            val total = status.requiredResourceCount
-                            val done = status.completedResourceCount
-                            if (done > lastCompletedResources || (total > 0L && lastRequiredResources == 0L)) {
-                                lastCompletedResources = done
-                                lastRequiredResources = total
-                                lastProgressTimestampMs = System.currentTimeMillis()
-                            }
+            val outcome = fetchSingleTileWithRetry(client, tileUrl)
+            processedCount++
 
-                            val pct = if (total > 0L) {
-                                ((done * 100.0) / total).roundToInt().coerceIn(0, 100)
-                            } else {
-                                0
-                            }
-                            val sizeMb = status.completedResourceSize / (1024f * 1024f)
-
-                            val trulyComplete = status.isComplete &&
-                                total > 0L &&
-                                done >= total &&
-                                status.completedTileCount > 0L &&
-                                status.completedResourceSize > MIN_VALID_CACHE_BYTES
-
-                            if (trulyComplete) {
-                                watchdogJob?.cancel()
-                                watchdogJob = null
-                                offlineRegion.setDownloadState(OfflineRegion.STATE_INACTIVE)
-                                activeOfflineRegion = null
-                                cachingInProgress = false
-                                verifiedExistingCache = true
-                                prefs.edit()
-                                    .putFloat(KEY_LAST_LAT, centerLat.toFloat())
-                                    .putFloat(KEY_LAST_LON, centerLon.toFloat())
-                                    .putString(KEY_LAST_STYLE, styleUrl)
-                                    .apply()
-                                _state.value = AutoCacheUiState(
-                                    stage = AutoCacheStage.READY,
-                                    progressPercent = 100,
-                                    sizeMb = sizeMb,
-                                    completedTiles = status.completedTileCount,
-                                    centerLat = centerLat,
-                                    centerLon = centerLon,
-                                    statusLabelAr = "الخريطة محفوظة ✓",
-                                    errorReasonAr = null
-                                )
-                            } else {
-                                val displayPct = pct.coerceIn(0, 99)
-                                _state.value = AutoCacheUiState(
-                                    stage = AutoCacheStage.CACHING,
-                                    progressPercent = displayPct,
-                                    sizeMb = sizeMb,
-                                    completedTiles = status.completedTileCount,
-                                    centerLat = centerLat,
-                                    centerLon = centerLon,
-                                    statusLabelAr = if (total > 0L) {
-                                        "حفظ خريطة الساحل $displayPct% ($done/$total)"
-                                    } else {
-                                        "جارٍ الاتصال بخادم الخرائط..."
-                                    },
-                                    errorReasonAr = null
-                                )
-                            }
-                        }
-
-                        override fun onError(error: OfflineRegionError) {
-                            Log.e(TAG, "OfflineRegion error: ${error.reason} - ${error.message}")
-                            val detail = buildString {
-                                if (error.reason.isNotBlank()) append(error.reason)
-                                if (error.message.isNotBlank()) {
-                                    if (isNotEmpty()) append(" — ")
-                                    append(error.message)
-                                }
-                            }.ifBlank { "فشل تحميل بيانات الخريطة من الخادم" }
-
-                            failActiveDownload(
-                                attemptId = attemptId,
-                                region = offlineRegion,
-                                centerLat = centerLat,
-                                centerLon = centerLon,
-                                statusLabel = "فشل حفظ الخريطة",
-                                errorReason = detail
-                            )
-                        }
-
-                        override fun mapboxTileCountLimitExceeded(limit: Long) {
-                            Log.w(TAG, "OfflineRegion tile limit exceeded: $limit")
-                            failActiveDownload(
-                                attemptId = attemptId,
-                                region = offlineRegion,
-                                centerLat = centerLat,
-                                centerLon = centerLon,
-                                statusLabel = "تجاوزت المنطقة الحد ($limit بلاطة)",
-                                errorReason = "تم الوصول إلى الحد الأقصى لحفظ المقاطع ($limit بلاطة)"
-                            )
-                        }
-                    })
-                    offlineRegion.setDownloadState(OfflineRegion.STATE_ACTIVE)
+            when (outcome) {
+                TileFetchOutcome.OK_NETWORK -> {
+                    cachedOrOkCount++
+                    networkFetchCount++
+                    // Respectful gentle rate limit: max 3 requests per second (~335 ms gap)
+                    delay(GENTLE_REQUEST_INTERVAL_MS)
                 }
-
-                override fun onError(error: String) {
-                    Log.e(TAG, "createOfflineRegion error: $error")
-                    failActiveDownload(
-                        attemptId = attemptId,
-                        region = null,
-                        centerLat = centerLat,
-                        centerLon = centerLon,
-                        statusLabel = "تعذر بدء حفظ الخريطة",
-                        errorReason = error.ifBlank { "فشل إنشاء منطقة الحفظ أوفلاين" }
-                    )
+                TileFetchOutcome.OK_CACHE -> {
+                    cachedOrOkCount++
+                }
+                TileFetchOutcome.EMPTY_404 -> {
+                    // Empty ocean seamark or missing label tile is normal (not a failure)
+                    networkFetchCount++
+                    delay(GENTLE_REQUEST_INTERVAL_MS)
+                }
+                TileFetchOutcome.FAILED -> {
+                    networkErrorCount++
+                    delay(GENTLE_REQUEST_INTERVAL_MS)
                 }
             }
+
+            if (processedCount % PROGRESS_EMIT_STEP == 0L || processedCount == totalTiles) {
+                val pct = ((processedCount * 100.0) / totalTiles).roundToInt().coerceIn(0, 100)
+                val displayPct = if (processedCount < totalTiles) pct.coerceAtMost(99) else 100
+                val currentBytes = MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(appContext)
+                _state.value = AutoCacheUiState(
+                    stage = AutoCacheStage.CACHING,
+                    progressPercent = displayPct,
+                    sizeMb = currentBytes / (1024f * 1024f),
+                    completedTiles = processedCount,
+                    totalTiles = totalTiles,
+                    centerLat = centerLat,
+                    centerLon = centerLon,
+                    statusLabelAr = "جاري حفظ خريطة 30 كم: $displayPct% ($processedCount / $totalTiles)",
+                    errorReasonAr = null
+                )
+            }
+        }
+
+        if (!cachingInProgress || attemptId != activeDownloadAttemptId) return
+
+        val finalDiskBytes = MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(appContext)
+        val finalMb = finalDiskBytes / (1024f * 1024f)
+
+        if (cachedOrOkCount == 0L || finalDiskBytes < MIN_VALID_CACHE_BYTES) {
+            failDownload(
+                attemptId = attemptId,
+                centerLat = centerLat,
+                centerLon = centerLon,
+                statusLabel = "فشل تحميل بلاطات الخريطة",
+                errorReason = "تعذر الوصول إلى خوادم الخرائط (${networkErrorCount} فشل). تأكد من اتصال الإنترنت وأعد المحاولة."
+            )
+            return
+        }
+
+        cachingInProgress = false
+        verifiedExistingCache = true
+        prefs.edit()
+            .putFloat(KEY_LAST_LAT, centerLat.toFloat())
+            .putFloat(KEY_LAST_LON, centerLon.toFloat())
+            .putLong(KEY_LAST_CACHE_TS, System.currentTimeMillis())
+            .putLong(KEY_LAST_TILE_COUNT, cachedOrOkCount)
+            .apply()
+
+        _state.value = AutoCacheUiState(
+            stage = AutoCacheStage.READY,
+            progressPercent = 100,
+            sizeMb = finalMb,
+            completedTiles = cachedOrOkCount,
+            totalTiles = totalTiles,
+            centerLat = centerLat,
+            centerLon = centerLon,
+            statusLabelAr = "تم حفظ خريطة 30 كم ✓ ($cachedOrOkCount بلاطة · ${String.format(java.util.Locale.US, "%.1f", finalMb)} ميجابايت)",
+            errorReasonAr = null
         )
     }
 
-    private fun startWatchdog(attemptId: Int, centerLat: Double, centerLon: Double) {
-        watchdogJob?.cancel()
-        val startMs = System.currentTimeMillis()
-        lastProgressTimestampMs = startMs
-
-        watchdogJob = scope.launch {
-            while (isActive && cachingInProgress && attemptId == activeDownloadAttemptId) {
-                delay(2_000L)
-                if (!cachingInProgress || attemptId != activeDownloadAttemptId) break
-
-                val now = System.currentTimeMillis()
-                val idleMs = now - lastProgressTimestampMs
-                val totalElapsedMs = now - startMs
-
-                if (lastCompletedResources == 0L && idleMs >= INITIAL_STALL_TIMEOUT_MS) {
-                    Log.w(TAG, "Offline download stalled at 0% for ${idleMs}ms, aborting")
-                    failActiveDownload(
-                        attemptId = attemptId,
-                        region = activeOfflineRegion,
-                        centerLat = centerLat,
-                        centerLon = centerLon,
-                        statusLabel = "انتهت مهلة بدء التحميل (0%)",
-                        errorReason = "لم يستجب خادم الخرائط أو تم حظر الطلبات بعد ${INITIAL_STALL_TIMEOUT_MS / 1000} ثانية. تحقق من الشبكة وأعد المحاولة."
-                    )
-                    break
-                } else if (lastCompletedResources > 0L && idleMs >= PROGRESS_STALL_TIMEOUT_MS) {
-                    Log.w(TAG, "Offline download stalled mid-progress for ${idleMs}ms, aborting")
-                    failActiveDownload(
-                        attemptId = attemptId,
-                        region = activeOfflineRegion,
-                        centerLat = centerLat,
-                        centerLon = centerLon,
-                        statusLabel = "انقطع تقدم تحميل الخريطة",
-                        errorReason = "توقف تدفق البلاطات لأكثر من ${PROGRESS_STALL_TIMEOUT_MS / 1000} ثانية. يمكنك إعادة المحاولة."
-                    )
-                    break
-                } else if (totalElapsedMs >= MAX_TOTAL_DOWNLOAD_MS) {
-                    Log.w(TAG, "Offline download exceeded max total time ${totalElapsedMs}ms")
-                    failActiveDownload(
-                        attemptId = attemptId,
-                        region = activeOfflineRegion,
-                        centerLat = centerLat,
-                        centerLon = centerLon,
-                        statusLabel = "استغرق التحميل وقتاً طويلاً",
-                        errorReason = "انتهت المهلة القصوى لتحميل الخريطة. يرجى المحاولة عبر اتصال أسرع."
-                    )
-                    break
+    private suspend fun fetchAndCacheVectorTileTemplate(client: OkHttpClient): String? {
+        return runCatching {
+            val request = Request.Builder()
+                .url(OPENFREEMAP_TILEJSON_URL)
+                .header("User-Agent", MapLibreNetworkConfig.USER_AGENT)
+                .build()
+            client.newCall(request).execute().use { response ->
+                val bodyStr = response.body?.string()
+                if (response.isSuccessful && !bodyStr.isNullOrBlank()) {
+                    if (response.networkResponse != null && response.cacheResponse == null) {
+                        delay(GENTLE_REQUEST_INTERVAL_MS)
+                    }
+                    val json = JSONObject(bodyStr)
+                    val tilesArr = json.optJSONArray("tiles")
+                    if (tilesArr != null && tilesArr.length() > 0) {
+                        tilesArr.optString(0).takeIf { it.isNotBlank() }
+                    } else {
+                        null
+                    }
+                } else {
+                    null
                 }
+            }
+        }.onFailure { err ->
+            Log.w(TAG, "TileJSON lookup skipped: ${err.message}")
+        }.getOrNull()
+    }
+
+    private fun buildTileDownloadPlan(
+        centerLat: Double,
+        centerLon: Double,
+        north: Double,
+        south: Double,
+        east: Double,
+        west: Double,
+        vectorTileTemplate: String?
+    ): List<String> {
+        val urls = LinkedHashSet<String>(700)
+
+        // 1. Satellite World_Imagery ({z}/{y}/{x}) zooms 8..13
+        for (z in 8..13) {
+            appendBoxTiles(urls, west, east, south, north, z, MAX_TILES_PER_ZOOM) { zoom, x, y ->
+                "https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/$zoom/$y/$x"
+            }
+        }
+
+        // Extra crisp detail 5x5 window right around fisherman's boat/center at zoom 14
+        val cx14 = lonToTileX(centerLon, 14)
+        val cy14 = latToTileY(centerLat, 14)
+        val n14 = 1 shl 14
+        for (dx in -2..2) {
+            for (dy in -2..2) {
+                val tx = (cx14 + dx).coerceIn(0, n14 - 1)
+                val ty = (cy14 + dy).coerceIn(0, n14 - 1)
+                urls.add("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/14/$ty/$tx")
+            }
+        }
+
+        // 2. OpenSeaMap Seamarks & Buoys ({z}/{x}/{y}) zooms 9..12
+        for (z in 9..12) {
+            appendBoxTiles(urls, west, east, south, north, z, MAX_TILES_PER_ZOOM) { zoom, x, y ->
+                "https://tiles.openseamap.org/seamark/$zoom/$x/$y.png"
+            }
+        }
+
+        // 3. ArcGIS Reference Boundaries & Places ({z}/{y}/{x}) zooms 8..12
+        for (z in 8..12) {
+            appendBoxTiles(urls, west, east, south, north, z, MAX_TILES_PER_ZOOM) { zoom, x, y ->
+                "https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/$zoom/$y/$x"
+            }
+        }
+
+        // 4. OpenFreeMap Arabic/Vector Labels (.pbf) zooms 8..11
+        if (!vectorTileTemplate.isNullOrBlank()) {
+            for (z in 8..11) {
+                appendBoxTiles(urls, west, east, south, north, z, MAX_TILES_PER_ZOOM) { zoom, x, y ->
+                    vectorTileTemplate
+                        .replace("{z}", zoom.toString())
+                        .replace("{x}", x.toString())
+                        .replace("{y}", y.toString())
+                }
+            }
+        }
+
+        return urls.toList().take(MAX_TOTAL_PLAN_TILES)
+    }
+
+    private fun appendBoxTiles(
+        out: MutableSet<String>,
+        west: Double,
+        east: Double,
+        south: Double,
+        north: Double,
+        zoom: Int,
+        maxPerZoom: Int,
+        urlBuilder: (zoom: Int, x: Int, y: Int) -> String
+    ) {
+        var minX = lonToTileX(west, zoom)
+        var maxX = lonToTileX(east, zoom)
+        if (minX > maxX) {
+            val tmp = minX
+            minX = maxX
+            maxX = tmp
+        }
+        var minY = latToTileY(north, zoom)
+        var maxY = latToTileY(south, zoom)
+        if (minY > maxY) {
+            val tmp = minY
+            minY = maxY
+            maxY = tmp
+        }
+
+        var added = 0
+        for (x in minX..maxX) {
+            for (y in minY..maxY) {
+                if (added >= maxPerZoom) return
+                out.add(urlBuilder(zoom, x, y))
+                added++
             }
         }
     }
 
-    private fun failActiveDownload(
+    private suspend fun fetchSingleTileWithRetry(client: OkHttpClient, url: String): TileFetchOutcome {
+        val firstAttempt = executeTileRequest(client, url)
+        if (firstAttempt != TileFetchOutcome.FAILED) {
+            return firstAttempt
+        }
+        delay(600L)
+        return executeTileRequest(client, url)
+    }
+
+    private fun executeTileRequest(client: OkHttpClient, url: String): TileFetchOutcome {
+        return runCatching {
+            val request = Request.Builder()
+                .url(url)
+                .header("User-Agent", MapLibreNetworkConfig.USER_AGENT)
+                .build()
+            client.newCall(request).execute().use { response ->
+                val code = response.code
+                // Drain body cleanly so OkHttp commits successful payloads into filesDir/map_cache
+                val bodyBytes = response.body?.bytes()
+                when {
+                    response.isSuccessful && (bodyBytes == null || bodyBytes.isNotEmpty() || code == 204) -> {
+                        if (response.networkResponse == null && response.cacheResponse != null) {
+                            TileFetchOutcome.OK_CACHE
+                        } else {
+                            TileFetchOutcome.OK_NETWORK
+                        }
+                    }
+                    code == 404 || code == 204 -> TileFetchOutcome.EMPTY_404
+                    else -> TileFetchOutcome.FAILED
+                }
+            }
+        }.getOrElse {
+            TileFetchOutcome.FAILED
+        }
+    }
+
+    private fun failDownload(
         attemptId: Int,
-        region: OfflineRegion?,
         centerLat: Double,
         centerLon: Double,
         statusLabel: String,
@@ -562,15 +577,16 @@ class AutoOfflineCoastalCacheManager(context: Context) {
     ) {
         if (attemptId != activeDownloadAttemptId) return
         activeDownloadAttemptId++
-        watchdogJob?.cancel()
-        watchdogJob = null
-        runCatching { (region ?: activeOfflineRegion)?.setDownloadState(OfflineRegion.STATE_INACTIVE) }
-        activeOfflineRegion = null
+        activeDownloadJob = null
         cachingInProgress = false
         verifiedExistingCache = false
+        val diskMb = runCatching {
+            MapLibreNetworkConfig.getAutoCachedMapsSizeBytes(appContext) / (1024f * 1024f)
+        }.getOrDefault(0f)
         _state.value = AutoCacheUiState(
             stage = AutoCacheStage.ERROR,
             progressPercent = 0,
+            sizeMb = diskMb,
             centerLat = centerLat,
             centerLon = centerLon,
             statusLabelAr = statusLabel,
@@ -578,26 +594,46 @@ class AutoOfflineCoastalCacheManager(context: Context) {
         )
     }
 
+    private fun lonToTileX(lon: Double, zoom: Int): Int {
+        val n = 1 shl zoom
+        val x = floor((lon + 180.0) / 360.0 * n).toInt()
+        return x.coerceIn(0, n - 1)
+    }
+
+    private fun latToTileY(lat: Double, zoom: Int): Int {
+        val clampedLat = lat.coerceIn(-85.0511, 85.0511)
+        val rad = Math.toRadians(clampedLat)
+        val n = 1 shl zoom
+        val y = floor((1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0 * n).toInt()
+        return y.coerceIn(0, n - 1)
+    }
+
+    private enum class TileFetchOutcome {
+        OK_NETWORK,
+        OK_CACHE,
+        EMPTY_404,
+        FAILED
+    }
+
     companion object {
         private const val TAG = "BaharOfflineCache"
-        private const val PREFS_NAME = "bahar_auto_coastal_cache_v5"
+        private const val PREFS_NAME = "bahar_auto_coastal_cache_v6"
         private const val KEY_LAST_LAT = "last_lat"
         private const val KEY_LAST_LON = "last_lon"
-        private const val KEY_LAST_STYLE = "last_style"
+        private const val KEY_LAST_CACHE_TS = "last_cache_ts"
+        private const val KEY_LAST_TILE_COUNT = "last_tile_count"
         private const val KEY_FIRST_RUN_SEEN = "first_run_prompt_seen"
 
         const val OPENFREEMAP_LIBERTY_STYLE_URL = "https://tiles.openfreemap.org/styles/liberty"
         const val OPENFREEMAP_FIORD_STYLE_URL = "https://tiles.openfreemap.org/styles/fiord"
+        private const val OPENFREEMAP_TILEJSON_URL = "https://tiles.openfreemap.org/planet"
 
-        private const val AUTO_RADIUS_METERS = 40_000.0
+        private const val AUTO_RADIUS_METERS = 30_000.0
         private const val RECACHE_THRESHOLD_METERS = 20_000.0
-        private const val MIN_AUTO_ZOOM = 8.0
-        private const val MAX_AUTO_ZOOM = 13.0
-        private const val MAX_TILES_PER_DOWNLOAD = 2_500L
+        private const val GENTLE_REQUEST_INTERVAL_MS = 335L // ~3 requests / second
+        private const val PROGRESS_EMIT_STEP = 3L
+        private const val MAX_TILES_PER_ZOOM = 240
+        private const val MAX_TOTAL_PLAN_TILES = 1_100
         private const val MIN_VALID_CACHE_BYTES = 50_000L
-
-        private const val INITIAL_STALL_TIMEOUT_MS = 22_000L
-        private const val PROGRESS_STALL_TIMEOUT_MS = 35_000L
-        private const val MAX_TOTAL_DOWNLOAD_MS = 240_000L
     }
 }

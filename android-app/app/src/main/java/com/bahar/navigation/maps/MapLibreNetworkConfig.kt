@@ -170,8 +170,10 @@ object MapLibreNetworkConfig {
 
     fun getAutoCachedMapsSizeBytes(context: Context, explicitOfflineRegionBytes: Long = 0L): Long {
         val appContext = context.applicationContext
-        val httpCacheBytes = runCatching { sharedCache?.size() }.getOrNull()
-            ?: directorySizeBytes(File(appContext.filesDir, HTTP_CACHE_DIR_NAME))
+        runCatching { sharedCache?.flush() }
+        val dirBytes = directorySizeBytes(File(appContext.filesDir, HTTP_CACHE_DIR_NAME))
+        val reportedCacheBytes = runCatching { sharedCache?.size() }.getOrNull() ?: 0L
+        val httpCacheBytes = maxOf(dirBytes, reportedCacheBytes)
 
         val offlineDbBytes = listOf(
             File(appContext.filesDir, "mbgl-offline.db"),
@@ -181,6 +183,33 @@ object MapLibreNetworkConfig {
 
         val ambientBytes = (offlineDbBytes - explicitOfflineRegionBytes.coerceAtLeast(0L)).coerceAtLeast(0L)
         return httpCacheBytes + ambientBytes
+    }
+
+    fun getImportedChartsSizeBytes(context: Context): Long {
+        val appContext = context.applicationContext
+        val mapsDir = File(appContext.filesDir, "maps")
+        val chartsDir = File(appContext.filesDir, "charts")
+        val seenNames = mutableSetOf<String>()
+        var total = 0L
+        for (dir in listOf(mapsDir, chartsDir)) {
+            if (!dir.exists()) continue
+            val files = dir.listFiles() ?: continue
+            for (file in files) {
+                if (file.isFile &&
+                    !file.name.endsWith(".part") &&
+                    !file.name.endsWith(".tmp") &&
+                    seenNames.add(file.name)
+                ) {
+                    total += file.length()
+                }
+            }
+        }
+        return total
+    }
+
+    fun getTotalOfflineCacheSizeBytes(context: Context, explicitOfflineRegionBytes: Long = 0L): Long {
+        return getAutoCachedMapsSizeBytes(context, explicitOfflineRegionBytes) +
+            getImportedChartsSizeBytes(context)
     }
 
     fun clearAutoCachedMaps(context: Context, onComplete: () -> Unit) {

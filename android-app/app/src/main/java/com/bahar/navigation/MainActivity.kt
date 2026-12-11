@@ -19,6 +19,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -59,6 +60,7 @@ import androidx.compose.material3.DrawerValue
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -68,6 +70,7 @@ import androidx.compose.material3.ModalNavigationDrawer
 import androidx.compose.material3.NavigationDrawerItem
 import androidx.compose.material3.NavigationDrawerItemDefaults
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
@@ -86,6 +89,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -94,6 +98,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -106,6 +112,9 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.bahar.navigation.ai.FishingScoringEngine
 import com.bahar.navigation.ai.GeminiMarineAdvisor
 import com.bahar.navigation.ai.OfflineAiRecommendation
@@ -119,6 +128,8 @@ import com.bahar.navigation.data.local.AppDatabase
 import com.bahar.navigation.data.local.CatchAbundance
 import com.bahar.navigation.data.local.FishingLogEntity
 import com.bahar.navigation.data.local.FishingMethod
+import com.bahar.navigation.data.local.MarineZoneEntity
+import com.bahar.navigation.data.local.MarineZoneType
 import com.bahar.navigation.data.local.SignalSpotEntity
 import com.bahar.navigation.data.local.TrackPointEntity
 import com.bahar.navigation.data.local.WaypointCategory
@@ -155,6 +166,8 @@ import com.bahar.navigation.ui.components.FamilyMessageDispatchDialog
 import com.bahar.navigation.ui.components.FamilySafetySettingsDialog
 import com.bahar.navigation.ui.components.ManualCoordinateInputDialog
 import com.bahar.navigation.ui.components.MapDownloadSettingsDialog
+import com.bahar.navigation.ui.components.MarineWeatherForecastCard
+import com.bahar.navigation.ui.components.MoonTideOnlyCard
 import com.bahar.navigation.ui.components.NearbyShareDialog
 import com.bahar.navigation.ui.components.QuickCatchLogDialog
 import com.bahar.navigation.ui.components.ShareAndExportDialog
@@ -186,6 +199,8 @@ import java.util.Locale
 enum class BaharViewMode(val labelAr: String) {
     MAP("الخريطة"),
     COMPASS("البوصلة"),
+    WEATHER("الطقس البحري"),
+    MOON_TIDES("القمر والمد"),
     WAYPOINTS("نقاطي"),
     TRIPS("رحلاتي السابقة"),
     OFFLINE_MAPS("الساحل")
@@ -290,6 +305,8 @@ private fun BaharRootApp(
     val isLandscape = LocalConfiguration.current.orientation == Configuration.ORIENTATION_LANDSCAPE
 
     var isNightAmoled by remember { mutableStateOf(false) }
+    var isPowerSaveNightCompass by remember { mutableStateOf(false) }
+    var showSignalSpotsOnMap by remember { mutableStateOf(true) }
     var activeView by remember { mutableStateOf(BaharViewMode.MAP) }
     var activeMapFilter by remember { mutableStateOf(MarineMapFilter.ALL) }
     var isRecordingTrack by remember { mutableStateOf(false) }
@@ -316,6 +333,8 @@ private fun BaharRootApp(
     var showCreateWaypointDialog by remember { mutableStateOf(false) }
     var createWaypointSeed by remember { mutableStateOf<WaypointEntity?>(null) }
     var deletingWaypoint by remember { mutableStateOf<WaypointEntity?>(null) }
+    var editingMarineZone by remember { mutableStateOf<MarineZoneEntity?>(null) }
+    var deletingMarineZone by remember { mutableStateOf<MarineZoneEntity?>(null) }
     var showShareExportDialog by remember { mutableStateOf(false) }
     var pendingMapSnapshotRequest by remember { mutableStateOf<MapSnapshotExportRequest?>(null) }
     var pendingLegacyWriteAction by remember { mutableStateOf<(() -> Unit)?>(null) }
@@ -546,10 +565,11 @@ private fun BaharRootApp(
         val cached = environmentRepo.weatherCache.value
         val needsRefresh = cached.isFallbackEstimate ||
             cached.hours48.isEmpty() ||
+            cached.hours5Days.size < 72 ||
             (now - cached.updatedAtEpochMs) > 2L * 3_600_000L
         if (!needsRefresh) return@LaunchedEffect
 
-        environmentRepo.refreshWeatherFor48Hours(lat, lon)
+        environmentRepo.refreshWeatherFor5Days(lat, lon)
     }
 
     LaunchedEffect(Unit) {
@@ -563,14 +583,75 @@ private fun BaharRootApp(
         }
     }
 
-    LaunchedEffect(Unit) {
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isAppForegroundResumed by remember {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    var isBoatStationaryIdle by remember { mutableStateOf(false) }
+    var stationaryAnchorFix by remember { mutableStateOf<MarineLocationFix?>(null) }
+    var stationarySinceMs by remember { mutableLongStateOf(0L) }
+    var lastTouchOrMoveMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> {
+                    isAppForegroundResumed = true
+                    lastTouchOrMoveMs = System.currentTimeMillis()
+                }
+                Lifecycle.Event.ON_PAUSE,
+                Lifecycle.Event.ON_STOP -> {
+                    isAppForegroundResumed = false
+                }
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
+
+    // Stop SensorManager (compass) automatically in onPause / onStop
+    LaunchedEffect(isAppForegroundResumed) {
+        if (!isAppForegroundResumed) return@LaunchedEffect
         compassEngine.observeCompass().collect { reading ->
             compassReading = reading
         }
     }
 
-    LaunchedEffect(hasLocationPermission, hasEnteredAppAfterReg, fishermanProfile.termsAcceptedV1) {
-        if (!fishermanProfile.termsAcceptedV1 || !hasEnteredAppAfterReg) return@LaunchedEffect
+    // Monitor boat stationary periods (> 2 minutes at < 0.5 kt) to throttle GPS to 25s
+    LaunchedEffect(isAppForegroundResumed, hasLocationPermission, isBoatStationaryIdle) {
+        if (!isAppForegroundResumed || !hasLocationPermission || isBoatStationaryIdle) {
+            return@LaunchedEffect
+        }
+        while (true) {
+            delay(10_000L)
+            val now = System.currentTimeMillis()
+            val anchorSince = stationarySinceMs
+            val idleElapsed = if (anchorSince > 0L) {
+                minOf(now - anchorSince, now - lastTouchOrMoveMs)
+            } else {
+                0L
+            }
+            val speedKnots = currentFix?.speedKnots ?: 0.0
+            if (anchorSince > 0L && speedKnots < 0.5 && idleElapsed >= 120_000L) {
+                isBoatStationaryIdle = true
+            }
+        }
+    }
+
+    // Active 1s GPS updates in foreground, auto-throttled to 25s when stationary, stopped onPause/onStop
+    LaunchedEffect(
+        hasLocationPermission,
+        hasEnteredAppAfterReg,
+        fishermanProfile.termsAcceptedV1,
+        isAppForegroundResumed,
+        isBoatStationaryIdle
+    ) {
+        if (!fishermanProfile.termsAcceptedV1 || !hasEnteredAppAfterReg || !isAppForegroundResumed) {
+            return@LaunchedEffect
+        }
         if (!hasLocationPermission) {
             val req = buildList {
                 add(Manifest.permission.ACCESS_FINE_LOCATION)
@@ -581,10 +662,42 @@ private fun BaharRootApp(
             }.toTypedArray()
             permissionLauncher.launch(req)
         } else {
-            gpsEngine.observeMarineLocation().collect { fix ->
+            val intervalMs = if (isBoatStationaryIdle) 25_000L else 1000L
+            gpsEngine.observeMarineLocation(
+                intervalMs = intervalMs,
+                minDistanceM = 0f
+            ).collect { fix ->
                 currentFix = fix
                 ActiveNavigationHolder.updateLiveLocation(fix)
                 TripComputer.onLocationFix(fix)
+
+                val now = System.currentTimeMillis()
+                val anchor = stationaryAnchorFix
+                val movedMeters = if (anchor != null) {
+                    OfflineGpsEngine.distanceMeters(
+                        anchor.latitude,
+                        anchor.longitude,
+                        fix.latitude,
+                        fix.longitude
+                    )
+                } else {
+                    0.0
+                }
+                if (fix.speedKnots >= 0.5 || movedMeters >= 6.0) {
+                    stationaryAnchorFix = fix
+                    stationarySinceMs = now
+                    lastTouchOrMoveMs = now
+                    if (isBoatStationaryIdle) {
+                        isBoatStationaryIdle = false
+                    }
+                } else {
+                    if (stationaryAnchorFix == null) {
+                        stationaryAnchorFix = fix
+                    }
+                    if (stationarySinceMs == 0L) {
+                        stationarySinceMs = now
+                    }
+                }
             }
         }
     }
@@ -1100,9 +1213,9 @@ private fun BaharRootApp(
                     environmentRepo.syncOverpassReefsAndShoals(db, lat, lon)
                 }
             }
-            environmentRepo.refreshWeatherFor48Hours(lat, lon)
+            environmentRepo.refreshWeatherFor5Days(lat, lon)
                 .onSuccess {
-                    snackbarHostState.showSnackbar("تم حفظ الطقس البحري والرياح والأمواج والعواصف لـ 48 ساعة أوفلاين ✓")
+                    snackbarHostState.showSnackbar("تم حفظ توقعات الطقس البحري لـ 5 أيام (صباحاً/مساءً) أوفلاين ✓")
                 }
                 .onFailure {
                     snackbarHostState.showSnackbar("تعذر تحديث الطقس (تأكد من الاتصال قبل الإبحار)")
@@ -1208,6 +1321,22 @@ private fun BaharRootApp(
                         }
                     )
                     DropdownMenuItem(
+                        text = { Text("الانتقال: الطقس البحري (5 أيام)", fontWeight = FontWeight.SemiBold) },
+                        leadingIcon = { Icon(BaharIcons.SmartSparkle, contentDescription = null) },
+                        onClick = {
+                            showMoreDropdown = false
+                            activeView = BaharViewMode.WEATHER
+                        }
+                    )
+                    DropdownMenuItem(
+                        text = { Text("الانتقال: القمر والمد والجزر", fontWeight = FontWeight.SemiBold) },
+                        leadingIcon = { Icon(BaharIcons.AnchorPort, contentDescription = null) },
+                        onClick = {
+                            showMoreDropdown = false
+                            activeView = BaharViewMode.MOON_TIDES
+                        }
+                    )
+                    DropdownMenuItem(
                         text = { Text("الانتقال: نقاطي (${waypoints.size})", fontWeight = FontWeight.SemiBold) },
                         leadingIcon = { Icon(BaharIcons.BookmarksPoints, contentDescription = null) },
                         onClick = {
@@ -1297,10 +1426,18 @@ private fun BaharRootApp(
                     )
 
                     DropdownMenuItem(
-                        text = { Text("حالة الطقس والمد والجزر (48 ساعة)") },
+                        text = { Text("الطقس البحري الدقيق (5 أيام)") },
                         onClick = {
                             showMoreDropdown = false
-                            showForecastDialog = true
+                            activeView = BaharViewMode.WEATHER
+                        }
+                    )
+
+                    DropdownMenuItem(
+                        text = { Text("القمر والمد والجزر الفلكي") },
+                        onClick = {
+                            showMoreDropdown = false
+                            activeView = BaharViewMode.MOON_TIDES
                         }
                     )
 
@@ -1633,6 +1770,28 @@ private fun BaharRootApp(
                                         }
                                     )
                                 }
+                                HorizontalDivider()
+                                DropdownMenuItem(
+                                    text = {
+                                        Text(
+                                            text = if (showSignalSpotsOnMap) {
+                                                "إظهار نقاط تغطية الشبكة (📶)"
+                                            } else {
+                                                "نقاط تغطية الشبكة (📶) مخفية"
+                                            },
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    },
+                                    trailingIcon = {
+                                        if (showSignalSpotsOnMap) {
+                                            Icon(Icons.Default.Check, contentDescription = null)
+                                        }
+                                    },
+                                    onClick = {
+                                        showSignalSpotsOnMap = !showSignalSpotsOnMap
+                                        showFilterDropdown = false
+                                    }
+                                )
                             }
                         }
 
@@ -1645,6 +1804,18 @@ private fun BaharRootApp(
         ModalNavigationDrawer(
             drawerState = drawerState,
             gesturesEnabled = drawerState.isOpen || activeView != BaharViewMode.MAP,
+            modifier = Modifier.pointerInput(Unit) {
+                awaitPointerEventScope {
+                    while (true) {
+                        awaitPointerEvent(PointerEventPass.Initial)
+                        lastTouchOrMoveMs = System.currentTimeMillis()
+                        if (isBoatStationaryIdle) {
+                            isBoatStationaryIdle = false
+                            stationarySinceMs = 0L
+                        }
+                    }
+                }
+            },
             drawerContent = {
                 ModalDrawerSheet(
                     modifier = Modifier.width(304.dp)
@@ -1690,6 +1861,8 @@ private fun BaharRootApp(
                         val drawerScreens = listOf(
                             Triple(BaharViewMode.MAP, BaharIcons.MapNav, "الخريطة (كامل الشاشة)"),
                             Triple(BaharViewMode.COMPASS, BaharIcons.CompassExplore, BaharViewMode.COMPASS.labelAr),
+                            Triple(BaharViewMode.WEATHER, BaharIcons.SmartSparkle, "${BaharViewMode.WEATHER.labelAr} (5 أيام)"),
+                            Triple(BaharViewMode.MOON_TIDES, BaharIcons.AnchorPort, "${BaharViewMode.MOON_TIDES.labelAr} والجزر"),
                             Triple(BaharViewMode.WAYPOINTS, BaharIcons.BookmarksPoints, BaharViewMode.WAYPOINTS.labelAr),
                             Triple(BaharViewMode.TRIPS, BaharIcons.RouteLine, BaharViewMode.TRIPS.labelAr),
                             Triple(BaharViewMode.OFFLINE_MAPS, BaharIcons.CoastOffline, "${BaharViewMode.OFFLINE_MAPS.labelAr} والخرائط")
@@ -1848,6 +2021,27 @@ private fun BaharRootApp(
                             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                         )
                         NavigationDrawerItem(
+                            label = {
+                                Text(
+                                    if (isPowerSaveNightCompass) {
+                                        "البوصلة الليلية الموفّرة (مفعّلة ✓)"
+                                    } else {
+                                        "البوصلة الليلية الموفّرة للطاقة (AMOLED)"
+                                    }
+                                )
+                            },
+                            icon = { Icon(BaharIcons.CompassExplore, contentDescription = null) },
+                            selected = activeView == BaharViewMode.COMPASS && isPowerSaveNightCompass,
+                            onClick = {
+                                isPowerSaveNightCompass = !isPowerSaveNightCompass
+                                if (isPowerSaveNightCompass) {
+                                    activeView = BaharViewMode.COMPASS
+                                }
+                                scope.launch { drawerState.close() }
+                            },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                        )
+                        NavigationDrawerItem(
                             label = { Text("صيغة الإحداثيات (${coordinateFormat.shortLabelAr})") },
                             icon = { Icon(Icons.Default.Settings, contentDescription = null) },
                             selected = false,
@@ -1945,7 +2139,7 @@ private fun BaharRootApp(
                     )
                 },
                 topBar = {
-                    if (activeView != BaharViewMode.MAP) {
+                    if (activeView != BaharViewMode.MAP && !(activeView == BaharViewMode.COMPASS && isPowerSaveNightCompass)) {
                         TopAppBar(
                             modifier = Modifier.statusBarsPadding(),
                             windowInsets = WindowInsets(0, 0, 0, 0),
@@ -2188,12 +2382,22 @@ private fun BaharRootApp(
                             },
                             focusedTripHighlight = focusedTripHighlight,
                             onClearFocusedTrip = { focusedTripHighlight = null },
+                            showSignalSpots = showSignalSpotsOnMap,
+                            onEditMarineZone = { zone -> editingMarineZone = zone },
+                            onDeleteMarineZone = { zone -> deletingMarineZone = zone },
+                            onDeleteSignalSpot = { spot ->
+                                scope.launch {
+                                    db.signalSpotDao().delete(spot)
+                                    snackbarHostState.showSnackbar("تم حذف نقطة تغطية الشبكة ✓")
+                                }
+                            },
                             topBarContent = { BaharFloatingTopBar() }
                         )
 
                         BaharViewMode.COMPASS -> Box(
                             modifier = Modifier
                                 .fillMaxSize()
+                                .background(if (isPowerSaveNightCompass) Color.Black else Color.Transparent)
                                 .padding(innerPadding)
                                 .navigationBarsPadding()
                         ) {
@@ -2204,6 +2408,10 @@ private fun BaharRootApp(
                                 homePortWaypoint = homePortWaypoint,
                                 tripState = tripComputerState,
                                 coordinateFormat = coordinateFormat,
+                                isPowerSaveNightMode = isPowerSaveNightCompass,
+                                onTogglePowerSaveNightMode = { enabled ->
+                                    isPowerSaveNightCompass = enabled
+                                },
                                 onResetTrip = {
                                     TripComputer.reset()
                                     scope.launch {
@@ -2211,7 +2419,10 @@ private fun BaharRootApp(
                                     }
                                 },
                                 onNavigateToPort = { handleReturnToPortOrSetPort() },
-                                onSwitchToMap = { activeView = BaharViewMode.MAP }
+                                onSwitchToMap = {
+                                    isPowerSaveNightCompass = false
+                                    activeView = BaharViewMode.MAP
+                                }
                             )
                         }
 
@@ -2228,6 +2439,39 @@ private fun BaharRootApp(
                                 onDeleteTrip = { trip -> deleteTripRecord(trip) },
                                 onStartNewTrip = { showTripSetupDialog = true },
                                 onQuickLogCatch = { showQuickCatchDialog = true }
+                            )
+                        }
+
+                        BaharViewMode.WEATHER -> Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                                .navigationBarsPadding()
+                                .verticalScroll(rememberScrollState())
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            MarineWeatherForecastCard(
+                                weatherCache = weatherCache,
+                                onRefreshWeather = { handleRefreshWeather() },
+                                isSyncingWeather = isSyncingWeather
+                            )
+                        }
+
+                        BaharViewMode.MOON_TIDES -> Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(innerPadding)
+                                .navigationBarsPadding()
+                                .verticalScroll(rememberScrollState())
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            val validLon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
+                                ?: initialAnchorLon
+                            MoonTideOnlyCard(
+                                longitudeDeg = validLon,
+                                weatherCache = weatherCache
                             )
                         }
 
@@ -3097,6 +3341,100 @@ private fun BaharRootApp(
                     deleteWaypointNow(wpToDelete)
                 },
                 onDismiss = { deletingWaypoint = null }
+            )
+        }
+
+        editingMarineZone?.let { zone ->
+            var zoneName by remember(zone.id) { mutableStateOf(zone.name) }
+            var zoneDesc by remember(zone.id) { mutableStateOf(zone.description) }
+            var zoneType by remember(zone.id) { mutableStateOf(zone.type) }
+            AlertDialog(
+                onDismissRequest = { editingMarineZone = null },
+                title = { Text("تعديل وتسمية المعلم البحري", fontWeight = FontWeight.Bold) },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedTextField(
+                            value = zoneName,
+                            onValueChange = { zoneName = it },
+                            label = { Text("اسم المنطقة / العارية / موقع الصيد") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            for (typeOption in MarineZoneType.entries) {
+                                FilterChip(
+                                    selected = zoneType == typeOption,
+                                    onClick = { zoneType = typeOption },
+                                    label = { Text(typeOption.labelAr, maxLines = 1) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = zoneDesc,
+                            onValueChange = { zoneDesc = it },
+                            label = { Text("ملاحظات / وصف (اختياري)") },
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = zoneName.isNotBlank(),
+                        onClick = {
+                            val updatedZone = zone.copy(
+                                name = zoneName.trim(),
+                                type = zoneType,
+                                description = zoneDesc.trim(),
+                                updatedAtEpochMs = System.currentTimeMillis()
+                            )
+                            editingMarineZone = null
+                            scope.launch {
+                                db.marineZoneDao().upsert(updatedZone)
+                                snackbarHostState.showSnackbar("تم تحديث \"${updatedZone.name}\" ✓")
+                            }
+                        }
+                    ) {
+                        Text("حفظ التعديل", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { editingMarineZone = null }) {
+                        Text("إلغاء")
+                    }
+                }
+            )
+        }
+
+        deletingMarineZone?.let { zone ->
+            AlertDialog(
+                onDismissRequest = { deletingMarineZone = null },
+                title = { Text("حذف المعلم البحري", fontWeight = FontWeight.Bold) },
+                text = { Text("هل تريد حذف \"${zone.name}\" من الخريطة؟") },
+                confirmButton = {
+                    Button(
+                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                        onClick = {
+                            deletingMarineZone = null
+                            scope.launch {
+                                db.marineZoneDao().delete(zone)
+                                snackbarHostState.showSnackbar("تم حذف \"${zone.name}\" ✓")
+                            }
+                        }
+                    ) {
+                        Text("حذف نهائياً", fontWeight = FontWeight.Bold)
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingMarineZone = null }) {
+                        Text("تراجع")
+                    }
+                }
             )
         }
 

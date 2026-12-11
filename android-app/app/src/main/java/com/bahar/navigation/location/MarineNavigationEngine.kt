@@ -64,7 +64,7 @@ object MarineNavigationMath {
     private const val EARTH_RADIUS_METERS = 6371000.0
     const val METERS_PER_NAUTICAL_MILE = 1852.0
     const val HEADING_VECTOR_METERS = 1852.0 // 1 NM live heading vector ahead of bow
-    const val ARRIVAL_THRESHOLD_METERS = 100.0
+    const val ARRIVAL_THRESHOLD_METERS = 10.0
     const val OFF_COURSE_THRESHOLD_METERS = 150.0
 
     /**

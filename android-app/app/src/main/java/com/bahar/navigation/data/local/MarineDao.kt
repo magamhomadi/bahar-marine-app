@@ -82,6 +82,9 @@ interface TrackDao {
     @Insert
     suspend fun insertPoint(point: TrackPointEntity)
 
+    @Insert
+    suspend fun insertPoints(points: List<TrackPointEntity>)
+
     @Query("SELECT * FROM track_points WHERE trackId = :trackId ORDER BY timestampMs ASC")
     fun observePointsForTrack(trackId: Long): Flow<List<TrackPointEntity>>
 

@@ -131,10 +131,10 @@ class MarineCompassEngine(context: Context) {
 
     companion object {
         private const val ALPHA_WAVE_DAMPING = 0.14
-        const val GPS_BLEND_MIN_SPEED_KMH = 3.0
+        const val GPS_BLEND_MIN_SPEED_KMH = 2.5
 
         /**
-         * Blends GPS track bearing when boat speed exceeds 3 km/h to resist magnetic hull interference.
+         * Uses smoothed magnetic compass below 2.5 km/h and blends GPS track bearing above 2.5 km/h.
          */
         fun resolveBoatHeadingDeg(
             compassAzimuthDeg: Float,

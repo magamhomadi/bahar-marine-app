@@ -110,7 +110,7 @@ fun MapDownloadSettingsDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "التحميل التلقائي لخريطة الساحل (35 كم)",
+                            text = "التحميل التلقائي لخريطة الساحل (30 كم)",
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold
                         )
@@ -174,8 +174,8 @@ fun MapDownloadSettingsDialog(
                             Text(
                                 text = when (autoCacheState.stage) {
                                     AutoCacheStage.CACHING -> "جارٍ التحميل (${autoCacheState.progressPercent}%)..."
-                                    AutoCacheStage.READY -> "تحديث خريطة الساحل المحفوظة ✓"
-                                    else -> "تحميل خريطة الساحل الآن"
+                                    AutoCacheStage.READY -> "تحديث خريطة منطقتي (30 كم) ✓"
+                                    else -> "تحميل خريطة منطقتي (30 كم)"
                                 },
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 2,

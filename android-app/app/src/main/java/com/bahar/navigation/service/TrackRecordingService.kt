@@ -23,10 +23,16 @@ import com.bahar.navigation.location.SignalMonitorEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 class TrackRecordingService : Service() {
@@ -35,10 +41,16 @@ class TrackRecordingService : Service() {
     private var activeTrackId: Long = -1L
     private var lastLat: Double? = null
     private var lastLon: Double? = null
+    private var lastSavedPointLat: Double? = null
+    private var lastSavedPointLon: Double? = null
     private var totalDistanceMeters: Double = 0.0
     private var latestFix: MarineLocationFix? = null
     private var recordingJob: Job? = null
+    private var batchFlushJob: Job? = null
     private var metricsObserverJob: Job? = null
+
+    private val batchMutex = Mutex()
+    private val pendingPointsBatch = mutableListOf<TrackPointEntity>()
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -82,12 +94,29 @@ class TrackRecordingService : Service() {
         val signalMonitor = SignalMonitorEngine(applicationContext)
 
         recordingJob?.cancel()
+        batchFlushJob?.cancel()
+        lastLat = null
+        lastLon = null
+        lastSavedPointLat = null
+        lastSavedPointLon = null
+        totalDistanceMeters = 0.0
+
+        batchFlushJob = serviceScope.launch {
+            while (isActive) {
+                delay(BATCH_FLUSH_INTERVAL_MS)
+                flushPendingBatch(db)
+            }
+        }
+
         recordingJob = serviceScope.launch {
             val trackId = db.trackDao().insertTrack(TrackEntity(title = title))
             activeTrackId = trackId
 
-            // Low-battery profile: update every 8s or 15 meters movement
-            gpsEngine.observeMarineLocation(intervalMs = 8000L, minDistanceM = 15f)
+            // Background battery-saving profile: GPS every 15s or 15m
+            gpsEngine.observeMarineLocation(
+                intervalMs = BACKGROUND_GPS_INTERVAL_MS,
+                minDistanceM = BACKGROUND_GPS_MIN_DISTANCE_M
+            )
                 .catch { /* Keep service alive on transient GPS gaps */ }
                 .collect { fix ->
                     latestFix = fix
@@ -119,8 +148,19 @@ class TrackRecordingService : Service() {
                     lastLat = fix.latitude
                     lastLon = fix.longitude
 
-                    db.trackDao().insertPoint(
-                        TrackPointEntity(
+                    // Record track point into memory batch every 10 meters, flush to Room every 60 seconds
+                    val savedLat = lastSavedPointLat
+                    val savedLon = lastSavedPointLon
+                    val movedSinceSaved = if (savedLat != null && savedLon != null) {
+                        OfflineGpsEngine.distanceMeters(savedLat, savedLon, fix.latitude, fix.longitude)
+                    } else {
+                        TRACK_POINT_MIN_DISTANCE_METERS
+                    }
+
+                    if (movedSinceSaved >= TRACK_POINT_MIN_DISTANCE_METERS) {
+                        lastSavedPointLat = fix.latitude
+                        lastSavedPointLon = fix.longitude
+                        val point = TrackPointEntity(
                             trackId = trackId,
                             latitude = fix.latitude,
                             longitude = fix.longitude,
@@ -129,8 +169,42 @@ class TrackRecordingService : Service() {
                             accuracyMeters = fix.accuracyMeters,
                             timestampMs = fix.timestampMs
                         )
-                    )
+                        var shouldFlushNow = false
+                        batchMutex.withLock {
+                            pendingPointsBatch.add(point)
+                            if (pendingPointsBatch.size >= MAX_IN_MEMORY_BATCH_SIZE) {
+                                shouldFlushNow = true
+                            }
+                        }
+                        if (shouldFlushNow) {
+                            flushPendingBatch(db)
+                        }
+                    }
                 }
+        }
+    }
+
+    private suspend fun flushPendingBatch(db: AppDatabase) {
+        val toWrite: List<TrackPointEntity> = batchMutex.withLock {
+            if (pendingPointsBatch.isEmpty()) {
+                emptyList()
+            } else {
+                val copy = pendingPointsBatch.toList()
+                pendingPointsBatch.clear()
+                copy
+            }
+        }
+        if (toWrite.isNotEmpty()) {
+            runCatching {
+                withContext(NonCancellable) {
+                    db.trackDao().insertPoints(toWrite)
+                }
+            }.onFailure {
+                // Re-queue if write failed transiently
+                batchMutex.withLock {
+                    pendingPointsBatch.addAll(0, toWrite)
+                }
+            }
         }
     }
 
@@ -143,12 +217,13 @@ class TrackRecordingService : Service() {
         val trackId = activeTrackId
         val dist = totalDistanceMeters
         recordingJob?.cancel()
+        batchFlushJob?.cancel()
         metricsObserverJob?.cancel()
         serviceScope.launch {
+            val db = AppDatabase.getInstance(applicationContext)
+            flushPendingBatch(db)
             if (trackId > 0) {
-                AppDatabase.getInstance(applicationContext)
-                    .trackDao()
-                    .finishTrack(trackId, System.currentTimeMillis(), dist)
+                db.trackDao().finishTrack(trackId, System.currentTimeMillis(), dist)
             }
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
@@ -219,5 +294,11 @@ class TrackRecordingService : Service() {
         const val ACTION_START = "com.bahar.navigation.ACTION_START_TRACK"
         const val ACTION_STOP = "com.bahar.navigation.ACTION_STOP_TRACK"
         const val EXTRA_TRACK_TITLE = "extra_track_title"
+
+        private const val BACKGROUND_GPS_INTERVAL_MS = 15_000L
+        private const val BACKGROUND_GPS_MIN_DISTANCE_M = 15f
+        private const val TRACK_POINT_MIN_DISTANCE_METERS = 10.0
+        private const val BATCH_FLUSH_INTERVAL_MS = 60_000L
+        private const val MAX_IN_MEMORY_BATCH_SIZE = 32
     }
 }

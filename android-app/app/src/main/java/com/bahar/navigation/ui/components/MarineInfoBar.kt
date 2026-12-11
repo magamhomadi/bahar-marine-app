@@ -73,6 +73,7 @@ fun MarineInfoBar(
     modifier: Modifier = Modifier
 ) {
     var showKmh by remember { mutableStateOf(false) }
+    var selectedDialogTab by remember { mutableStateOf(0) }
     val haptic = LocalHapticFeedback.current
 
     val speedDisplay = currentFix?.let { fix ->
@@ -189,6 +190,7 @@ fun MarineInfoBar(
                 valueColor = MaterialTheme.colorScheme.tertiary,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    selectedDialogTab = 1
                     onOpenForecastDialog()
                 }
             )
@@ -201,6 +203,7 @@ fun MarineInfoBar(
                 valueColor = if (isWeatherHazardNow) Color(0xFFDC2626) else MaterialTheme.colorScheme.secondary,
                 onClick = {
                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    selectedDialogTab = 0
                     onOpenForecastDialog()
                 }
             )
@@ -220,11 +223,14 @@ fun MarineInfoBar(
     }
 
     if (showForecastDialog) {
+        val activeHours = remember(weatherCache) {
+            weatherCache.hours5Days.ifEmpty { weatherCache.hours48 }
+        }
         AlertDialog(
             onDismissRequest = onDismissForecastDialog,
             title = {
                 Text(
-                    text = "القمر والمد والطقس",
+                    text = if (selectedDialogTab == 0) "الطقس البحري (5 أيام)" else "القمر والمد والجزر",
                     fontWeight = FontWeight.Bold
                 )
             },
@@ -232,106 +238,168 @@ fun MarineInfoBar(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 520.dp)
+                        .heightIn(max = 540.dp)
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    MoonTideWeatherCard(
-                        longitudeDeg = currentLonForMoon,
-                        weatherCache = weatherCache
-                    )
+                    // Independent 2-section switcher separating Marine Weather from Moon & Tides
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val isWeatherSelected = selectedDialogTab == 0
+                        Surface(
+                            color = if (isWeatherSelected) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { selectedDialogTab = 0 }
+                        ) {
+                            Text(
+                                text = "🌊 الطقس (5 أيام)",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isWeatherSelected) {
+                                    MaterialTheme.colorScheme.onPrimary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                            )
+                        }
 
-                    HorizontalDivider()
+                        val isMoonSelected = selectedDialogTab == 1
+                        Surface(
+                            color = if (isMoonSelected) {
+                                MaterialTheme.colorScheme.tertiary
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHighest
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clickable { selectedDialogTab = 1 }
+                        ) {
+                            Text(
+                                text = "🌙 القمر والمد",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isMoonSelected) {
+                                    MaterialTheme.colorScheme.onTertiary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurface
+                                },
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp)
+                            )
+                        }
+                    }
 
-                    Text(
-                        text = if (weatherCache.updatedAtEpochMs > 0L) {
-                            "توقعات 48 ساعة المخزنة محلياً (${weatherCache.locationLabel}) — متاحة أوفلاين:"
-                        } else {
-                            "اضغط \"تحديث الطقس قبل الإبحار\" عند توفر الشبكة لحفظ توقعات 48 ساعة:"
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        fontWeight = FontWeight.SemiBold
-                    )
-
-                    if (weatherCache.hours48.isEmpty()) {
-                        Text(
-                            text = "الرياح: ${"%.1f".format(activeWindKnots)} عقدة (${weatherCache.activeWindDirAr()}) · الموج: ${"%.1f".format(activeWaveMeters)} م (${weatherCache.activeWaveDirAr()}) · الحرارة: ${"%.1f".format(weatherCache.activeTempC())}°م · الرؤية: ${weatherCache.activeVisibilityLabelAr()}",
-                            style = MaterialTheme.typography.bodySmall
+                    if (selectedDialogTab == 0) {
+                        MarineWeatherForecastCard(
+                            weatherCache = weatherCache
                         )
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            weatherCache.hours48.filterIndexed { idx, _ -> idx % 3 == 0 }.forEach { hour ->
-                                val badgeLabel = when {
-                                    hour.isThunderstorm -> "عاصفة رعدية"
-                                    hour.isHeavyRain -> "مطر غزير"
-                                    hour.isSevereGust -> "هبات >22ع"
-                                    hour.isMarineHazard -> "تحذير"
-                                    else -> null
-                                }
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = "${hour.timeLabel} (${hour.tidePhaseLabel})",
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                            if (badgeLabel != null) {
-                                                Surface(
-                                                    color = Color(0xFFDC2626),
-                                                    shape = RoundedCornerShape(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = badgeLabel,
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color.White,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                    )
+
+                        HorizontalDivider()
+
+                        Text(
+                            text = if (weatherCache.updatedAtEpochMs > 0L) {
+                                "الساعات القادمة (كل 3 ساعات — متاحة أوفلاين):"
+                            } else {
+                                "اضغط \"تحديث الطقس (5 أيام)\" عند توفر الشبكة لحفظ التوقعات أوفلاين:"
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        if (activeHours.isEmpty()) {
+                            Text(
+                                text = "الرياح: ${"%.1f".format(activeWindKnots)} عقدة (${weatherCache.activeWindDirAr()}) · الموج: ${"%.1f".format(activeWaveMeters)} م (${weatherCache.activeWaveDirAr()}) · الحرارة: ${"%.1f".format(weatherCache.activeTempC())}°م · الرؤية: ${weatherCache.activeVisibilityLabelAr()}",
+                                style = MaterialTheme.typography.bodySmall
+                            )
+                        } else {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                activeHours.take(48).filterIndexed { idx, _ -> idx % 3 == 0 }.forEach { hour ->
+                                    val badgeLabel = when {
+                                        hour.isThunderstorm -> "عاصفة رعدية"
+                                        hour.isHeavyRain -> "مطر غزير"
+                                        hour.isSevereGust -> "هبات >22ع"
+                                        hour.isMarineHazard -> "تحذير"
+                                        else -> null
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Row(
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "${hour.timeLabel} (${hour.tidePhaseLabel})",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    fontWeight = FontWeight.SemiBold
+                                                )
+                                                if (badgeLabel != null) {
+                                                    Surface(
+                                                        color = Color(0xFFDC2626),
+                                                        shape = RoundedCornerShape(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = badgeLabel,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.White,
+                                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                        )
+                                                    }
                                                 }
                                             }
-                                        }
-                                        val rainSnippet = if (hour.precipitationProbability >= 20 || hour.rainMm > 0.0) {
-                                            " · مطر ${hour.precipitationProbability}% (${"%.1f".format(hour.rainMm)} ملم)"
-                                        } else {
-                                            ""
-                                        }
-                                        Text(
-                                            text = "${hour.weatherDescriptionAr} · ${"%.0f".format(hour.temperatureC)}°م$rainSnippet · ${"%.0f".format(hour.surfacePressureHpa)} hPa",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (hour.hasFog || hour.isThunderstorm || hour.isHeavyRain) {
-                                                Color(0xFFDC2626)
+                                            val rainSnippet = if (hour.precipitationProbability >= 20 || hour.rainMm > 0.0) {
+                                                " · مطر ${hour.precipitationProbability}% (${"%.1f".format(hour.rainMm)} ملم)"
                                             } else {
-                                                MaterialTheme.colorScheme.onSurfaceVariant
+                                                ""
                                             }
-                                        )
-                                    }
-                                    Column(horizontalAlignment = Alignment.End) {
-                                        Text(
-                                            text = "${"%.0f".format(hour.windKnots)}ع ${hour.windDirectionLabel} · ${"%.1f".format(hour.waveHeightMeters)}م",
-                                            fontFamily = FontFamily.Monospace,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (hour.isMarineHazard) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurface,
-                                            fontWeight = if (hour.isMarineHazard) FontWeight.Bold else FontWeight.Normal
-                                        )
-                                        Text(
-                                            text = "هبّات ${"%.0f".format(hour.windGustsKnots)}ع",
-                                            fontFamily = FontFamily.Monospace,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (hour.isSevereGust) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = if (hour.isSevereGust) FontWeight.Bold else FontWeight.Normal
-                                        )
+                                            Text(
+                                                text = "${hour.weatherDescriptionAr} · ${"%.0f".format(hour.temperatureC)}°م$rainSnippet · ${"%.0f".format(hour.surfacePressureHpa)} hPa",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (hour.hasFog || hour.isThunderstorm || hour.isHeavyRain) {
+                                                    Color(0xFFDC2626)
+                                                } else {
+                                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                            )
+                                        }
+                                        Column(horizontalAlignment = Alignment.End) {
+                                            Text(
+                                                text = "${"%.0f".format(hour.windKnots)}ع ${hour.windDirectionLabel} · ${"%.1f".format(hour.waveHeightMeters)}م (${"%.0f".format(hour.wavePeriodSeconds)}ث)",
+                                                fontFamily = FontFamily.Monospace,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (hour.isMarineHazard) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurface,
+                                                fontWeight = if (hour.isMarineHazard) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                            Text(
+                                                text = "هبّات ${"%.0f".format(hour.windGustsKnots)}ع · ${hour.visibilityLabelAr}",
+                                                fontFamily = FontFamily.Monospace,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (hour.isSevereGust) Color(0xFFDC2626) else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                fontWeight = if (hour.isSevereGust) FontWeight.Bold else FontWeight.Normal
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
+                    } else {
+                        MoonTideOnlyCard(
+                            longitudeDeg = currentLonForMoon,
+                            weatherCache = weatherCache
+                        )
                     }
                 }
             },
@@ -346,7 +414,7 @@ fun MarineInfoBar(
                     }
                 ) {
                     Text(
-                        text = if (isSyncingWeather) "جاري التحميل..." else "تحديث الطقس قبل الإبحار",
+                        text = if (isSyncingWeather) "جاري التحميل..." else "تحديث الطقس (5 أيام)",
                         maxLines = 2
                     )
                 }
