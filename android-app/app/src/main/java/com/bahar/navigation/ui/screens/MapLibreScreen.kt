@@ -335,9 +335,6 @@ fun MapLibreScreen(
     val portMarkerIcon = remember(context) {
         IconFactory.getInstance(context).fromBitmap(createPortAnchorBitmap())
     }
-    val customMarkerIcon = remember(context) {
-        IconFactory.getInstance(context).fromBitmap(createCustomPinBitmap())
-    }
 
     val validActiveChartFile = remember(
         activeChartFile?.absolutePath,
@@ -699,8 +696,7 @@ fun MapLibreScreen(
                     WaypointCategory.SIGNAL_COVERAGE -> signalMarkerIcon
                     WaypointCategory.HAZARD_REEF -> hazardTriangleIcon
                     WaypointCategory.SHALLOW_SHOAL -> shoalTriangleIcon
-                    WaypointCategory.HOME_PORT, WaypointCategory.ANCHORAGE -> portMarkerIcon
-                    WaypointCategory.CUSTOM -> customMarkerIcon
+                    WaypointCategory.HOME_PORT -> portMarkerIcon
                 }
                 val opts = MarkerOptions()
                     .position(LatLng(wp.latitude, wp.longitude))
@@ -3971,34 +3967,6 @@ private fun createPortAnchorBitmap(): Bitmap {
     canvas.drawLine(cx - 5.5f, cy - 0.5f, cx + 5.5f, cy - 0.5f, iconPaint)
     val arc = RectF(cx - 7.5f, cy - 1f, cx + 7.5f, cy + 9f)
     canvas.drawArc(arc, 15f, 150f, false, iconPaint)
-
-    return bmp
-}
-
-private fun createCustomPinBitmap(): Bitmap {
-    val size = 38
-    val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
-    val canvas = Canvas(bmp)
-    val cx = size / 2f
-    val cy = size / 2f
-
-    val outerWhite = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
-        style = Paint.Style.FILL
-    }
-    canvas.drawCircle(cx, cy, 16f, outerWhite)
-
-    val bg = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.parseColor("#0EA5E9")
-        style = Paint.Style.FILL
-    }
-    canvas.drawCircle(cx, cy, 13.8f, bg)
-
-    val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = android.graphics.Color.WHITE
-        style = Paint.Style.FILL
-    }
-    canvas.drawCircle(cx, cy, 4.2f, dotPaint)
 
     return bmp
 }
