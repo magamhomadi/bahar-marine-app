@@ -228,6 +228,8 @@ object MarineNavigationMath {
 }
 
 object ActiveNavigationHolder {
+    private val locationSmoother = MarineLocationSmoother()
+
     private val _routeState = MutableStateFlow(ActiveRouteState())
     val routeState: StateFlow<ActiveRouteState> = _routeState.asStateFlow()
 
@@ -239,6 +241,13 @@ object ActiveNavigationHolder {
 
     private val _latestFix = MutableStateFlow<MarineLocationFix?>(null)
     val latestFix: StateFlow<MarineLocationFix?> = _latestFix.asStateFlow()
+
+    private val _isBackgroundTrackingActive = MutableStateFlow(false)
+    val isBackgroundTrackingActive: StateFlow<Boolean> = _isBackgroundTrackingActive.asStateFlow()
+
+    fun setBackgroundTrackingActive(active: Boolean) {
+        _isBackgroundTrackingActive.value = active
+    }
 
     fun startSingleRoute(target: WaypointEntity, boatLat: Double?, boatLon: Double?) {
         val next = ActiveRouteState(
@@ -320,18 +329,21 @@ object ActiveNavigationHolder {
         _tripConfig.value = _tripConfig.value.copy(isActive = false)
     }
 
-    fun updateLiveLocation(fix: MarineLocationFix?) {
-        _latestFix.value = fix
+    fun updateLiveLocation(rawFix: MarineLocationFix?): MarineLocationFix? {
+        if (rawFix == null) return null
+        val smoothedFix = locationSmoother.filterAndSmooth(rawFix) ?: return null
+        _latestFix.value = smoothedFix
         val currRoute = _routeState.value
-        if (currRoute.isActive && fix != null && (currRoute.currentLegStartLat == null || currRoute.currentLegStartLon == null)) {
+        if (currRoute.isActive && (currRoute.currentLegStartLat == null || currRoute.currentLegStartLon == null)) {
             val anchored = currRoute.copy(
-                currentLegStartLat = fix.latitude,
-                currentLegStartLon = fix.longitude
+                currentLegStartLat = smoothedFix.latitude,
+                currentLegStartLon = smoothedFix.longitude
             )
             _routeState.value = anchored
-            _liveMetrics.value = MarineNavigationMath.evaluateMetrics(fix, anchored)
+            _liveMetrics.value = MarineNavigationMath.evaluateMetrics(smoothedFix, anchored)
         } else {
-            _liveMetrics.value = MarineNavigationMath.evaluateMetrics(fix, currRoute)
+            _liveMetrics.value = MarineNavigationMath.evaluateMetrics(smoothedFix, currRoute)
         }
+        return smoothedFix
     }
 }

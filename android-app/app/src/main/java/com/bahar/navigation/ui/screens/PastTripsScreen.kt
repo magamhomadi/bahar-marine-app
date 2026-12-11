@@ -41,6 +41,8 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.bahar.navigation.data.TripAccountingCalculator
+import com.bahar.navigation.data.TripAccountingQuickInfo
 import com.bahar.navigation.data.local.CatchAbundance
 import com.bahar.navigation.data.local.FishingLogEntity
 import com.bahar.navigation.data.local.TrackEntity
@@ -210,6 +212,12 @@ private fun formatDurationArabic(durationMs: Long): String {
 @Composable
 fun PastTripsScreen(
     trips: List<PastTripRecord>,
+    accountingByTripKey: Map<String, TripAccountingQuickInfo> = emptyMap(),
+    standaloneAccountings: List<TripAccountingQuickInfo> = emptyList(),
+    onOpenTripAccounting: (PastTripRecord) -> Unit = {},
+    onOpenAccountingById: (Long) -> Unit = {},
+    onCreateNewAccounting: () -> Unit = {},
+    onDeleteAccounting: (Long) -> Unit = {},
     onViewOnMap: (PastTripRecord) -> Unit,
     onShareTripGpx: (PastTripRecord) -> Unit,
     onDeleteTrip: (PastTripRecord) -> Unit,
@@ -217,6 +225,7 @@ fun PastTripsScreen(
     onQuickLogCatch: () -> Unit
 ) {
     var pendingDeleteTrip by remember { mutableStateOf<PastTripRecord?>(null) }
+    var pendingDeleteAccounting by remember { mutableStateOf<TripAccountingQuickInfo?>(null) }
 
     val totalDistanceNm = remember(trips) {
         trips.sumOf { it.distanceNm }
@@ -288,11 +297,122 @@ fun PastTripsScreen(
                             Text("تسجيل رحلة", fontWeight = FontWeight.Bold, maxLines = 1)
                         }
                     }
+
+                    OutlinedButton(
+                        onClick = onCreateNewAccounting,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .defaultMinSize(minHeight = 44.dp)
+                    ) {
+                        Text(
+                            text = "📒 فتح دفتر حساب رحلة جديدة (المبيعات والخرج والطاقم)",
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }
 
-        if (trips.isEmpty()) {
+        if (standaloneAccountings.isNotEmpty()) {
+            item {
+                Text(
+                    text = "دفاتر حسابات محفوظة / رحلة حالية (${standaloneAccountings.size})",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier.padding(top = 2.dp)
+                )
+            }
+            items(standaloneAccountings, key = { "acc_${it.accountingId}" }) { accInfo ->
+                val isDeficit = accInfo.totalExpenses > accInfo.totalSales
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = accInfo.tripTitle,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${formatTripDateTimeAr(accInfo.updatedAtMs)} · الطاقم ${accInfo.crewCount} (${TripAccountingCalculator.formatShares(accInfo.totalShares)} سهم)",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                text = "الصافي: ${TripAccountingCalculator.formatMoney(accInfo.netProfit)}",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontFamily = FontFamily.Monospace,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = if (isDeficit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "المبيعات: ${TripAccountingCalculator.formatMoney(accInfo.totalSales)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF059669),
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = "الخرج: ${TripAccountingCalculator.formatMoney(accInfo.totalExpenses)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFFD97706),
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = { onOpenAccountingById(accInfo.accountingId) },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .defaultMinSize(minHeight = 40.dp)
+                            ) {
+                                Text("فتح الدفتر والحسابات", fontWeight = FontWeight.Bold, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = { pendingDeleteAccounting = accInfo },
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.error
+                                ),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 40.dp)
+                            ) {
+                                Icon(Icons.Default.Delete, contentDescription = "حذف الدفتر", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (trips.isEmpty() && standaloneAccountings.isEmpty()) {
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -310,7 +430,7 @@ fun PastTripsScreen(
                             fontWeight = FontWeight.Bold
                         )
                         Text(
-                            text = "عند بدء رحلة صيد أو إيقاف تسجيل المسار وتقييم الحصيلة، سيتم حفظ كل رحلة هنا تلقائياً مع مدتها ومسافتها بالميل البحري ونوع الصيد والوفرة.",
+                            text = "عند بدء رحلة صيد أو إيقاف تسجيل المسار وتقييم الحصيلة، سيتم حفظ كل رحلة هنا تلقائياً مع مدتها ومسافتها بالميل البحري ونوع الصيد والوفرة، كما يمكنك فتح دفتر حساب الرحلة مباشرة.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -460,15 +580,68 @@ fun PastTripsScreen(
                         }
                     }
 
+                    val tripAccounting = accountingByTripKey[trip.uiKey]
+                    if (tripAccounting != null) {
+                        val isDeficit = tripAccounting.totalExpenses > tripAccounting.totalSales
+                        Surface(
+                            color = if (isDeficit) {
+                                MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                            } else {
+                                MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "بيع: ${TripAccountingCalculator.formatMoney(tripAccounting.totalSales)} · خرج: ${TripAccountingCalculator.formatMoney(tripAccounting.totalExpenses)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                                Text(
+                                    text = "الصافي: ${TripAccountingCalculator.formatMoney(tripAccounting.netProfit)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontFamily = FontFamily.Monospace,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = if (isDeficit) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
+                    }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Button(
+                            onClick = { onOpenTripAccounting(trip) },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .defaultMinSize(minHeight = 46.dp)
+                        ) {
+                            Text(
+                                text = if (tripAccounting != null) "📒 دفتر الحساب" else "📒 حساب الرحلة",
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Button(
                             onClick = { onViewOnMap(trip) },
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
                             modifier = Modifier
-                                .weight(1.35f)
+                                .weight(1.1f)
                                 .defaultMinSize(minHeight = 46.dp)
                         ) {
                             Icon(
@@ -476,9 +649,9 @@ fun PastTripsScreen(
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp)
                             )
-                            Spacer(modifier = Modifier.width(6.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
                             Text(
-                                text = "عرض المسار على الخريطة",
+                                text = "الخريطة",
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
@@ -565,6 +738,33 @@ fun PastTripsScreen(
             },
             dismissButton = {
                 TextButton(onClick = { pendingDeleteTrip = null }) {
+                    Text("إلغاء")
+                }
+            }
+        )
+    }
+
+    pendingDeleteAccounting?.let { accToDelete ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteAccounting = null },
+            title = { Text("حذف دفتر الحساب؟", fontWeight = FontWeight.Bold) },
+            text = { Text("سيتم حذف دفتر \"${accToDelete.tripTitle}\" وكامل بنوده من جهازك نهائياً.") },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
+                    onClick = {
+                        pendingDeleteAccounting = null
+                        onDeleteAccounting(accToDelete.accountingId)
+                    }
+                ) {
+                    Text("حذف نهائي", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteAccounting = null }) {
                     Text("إلغاء")
                 }
             }

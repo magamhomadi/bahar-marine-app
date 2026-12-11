@@ -13,8 +13,8 @@ android {
         applicationId = "com.bahar.navigation"
         minSdk = 24
         targetSdk = 35
-        versionCode = maxOf((project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 16, 16)
-        versionName = (project.findProperty("VERSION_NAME") as String?)?.takeIf { it != "1.3.0" && it != "1.4.0" } ?: "1.5.0"
+        versionCode = maxOf((project.findProperty("VERSION_CODE") as String?)?.toIntOrNull() ?: 19, 19)
+        versionName = (project.findProperty("VERSION_NAME") as String?)?.takeIf { it != "1.3.0" && it != "1.4.0" && it != "1.5.0" } ?: "1.7.3"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
@@ -27,7 +27,7 @@ android {
 
         val supportWhatsapp = System.getenv("SUPPORT_WHATSAPP_PHONE")?.takeIf { it.isNotBlank() }
             ?: (project.findProperty("SUPPORT_WHATSAPP_PHONE") as String?)?.takeIf { it.isNotBlank() }
-            ?: "966500000000"
+            ?: "9677XXXXXXXX"
         buildConfigField("String", "SUPPORT_WHATSAPP_PHONE", "\"$supportWhatsapp\"")
 
         val geminiApiKey = System.getenv("GEMINI_API_KEY")

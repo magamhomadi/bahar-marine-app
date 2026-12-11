@@ -9,15 +9,17 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
@@ -102,6 +104,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -122,6 +125,8 @@ import com.bahar.navigation.data.MapSnapshotDestination
 import com.bahar.navigation.data.MapSnapshotExportRequest
 import com.bahar.navigation.data.MarineEnvironmentRepository
 import com.bahar.navigation.data.SnapshotPointLabel
+import com.bahar.navigation.data.TripAccountingCalculator
+import com.bahar.navigation.data.TripAccountingQuickInfo
 import com.bahar.navigation.data.local.AppDatabase
 import com.bahar.navigation.data.local.CatchAbundance
 import com.bahar.navigation.data.local.FishingLogEntity
@@ -130,6 +135,9 @@ import com.bahar.navigation.data.local.MarineZoneEntity
 import com.bahar.navigation.data.local.MarineZoneType
 import com.bahar.navigation.data.local.SignalSpotEntity
 import com.bahar.navigation.data.local.TrackPointEntity
+import com.bahar.navigation.data.local.TripAccountingEntity
+import com.bahar.navigation.data.local.TripCrewEntity
+import com.bahar.navigation.data.local.TripCrewRole
 import com.bahar.navigation.data.local.WaypointCategory
 import com.bahar.navigation.data.local.WaypointEntity
 import com.bahar.navigation.license.FishermanRegistrationManager
@@ -171,6 +179,8 @@ import com.bahar.navigation.ui.components.NearbyShareDialog
 import com.bahar.navigation.ui.components.QuickCatchLogDialog
 import com.bahar.navigation.ui.components.ShareAndExportDialog
 import com.bahar.navigation.ui.components.SmartMarineAdvisorSheet
+import com.bahar.navigation.ui.components.TripAccountingDialog
+import com.bahar.navigation.ui.components.TripSetupCrewDraft
 import com.bahar.navigation.ui.components.TripSetupDialog
 import com.bahar.navigation.ui.components.UpgradeGateDialog
 import com.bahar.navigation.ui.components.WaypointDeleteConfirmDialog
@@ -194,6 +204,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Calendar
 import java.util.Locale
+import kotlin.math.roundToInt
 
 enum class BaharViewMode(val labelAr: String) {
     MAP("الخريطة"),
@@ -253,10 +264,11 @@ class MainActivity : ComponentActivity() {
                     signalMonitor = signalMonitor,
                     familySafetyManager = familySafetyManager,
                     appUpdateManager = appUpdateManager,
-                    onStartTrackService = { title ->
+                    onStartTrackService = { title, persistTrack ->
                         val intent = Intent(this, TrackRecordingService::class.java).apply {
                             action = TrackRecordingService.ACTION_START
                             putExtra(TrackRecordingService.EXTRA_TRACK_TITLE, title)
+                            putExtra(TrackRecordingService.EXTRA_PERSIST_TRACK_ENTITY, persistTrack)
                         }
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                             startForegroundService(intent)
@@ -294,7 +306,7 @@ private fun BaharRootApp(
     signalMonitor: SignalMonitorEngine,
     familySafetyManager: FamilySafetyManager,
     appUpdateManager: AppUpdateManager,
-    onStartTrackService: (String) -> Unit,
+    onStartTrackService: (String, Boolean) -> Unit,
     onStopTrackService: () -> Unit
 ) {
     val context = LocalContext.current
@@ -339,6 +351,8 @@ private fun BaharRootApp(
 
     var targetWaypoint by remember { mutableStateOf<WaypointEntity?>(null) }
     var upgradeGateFeature by remember { mutableStateOf<String?>(null) }
+    var upgradeGateStartInActivation by remember { mutableStateOf(false) }
+    var dismissedExpiryReminder by remember { mutableStateOf(false) }
     var activeHazardAlert by remember { mutableStateOf<HazardProximityAlert?>(null) }
     var navigationBannerAlert by remember { mutableStateOf<NavigationBannerAlert?>(null) }
     var offlineAiRec by remember { mutableStateOf<OfflineAiRecommendation?>(null) }
@@ -380,6 +394,55 @@ private fun BaharRootApp(
             trackPoints = trackPoints
         )
     }
+    val allTripAccountings by db.tripAccountingDao().observeAllAccountings().collectAsState(initial = emptyList())
+    val allTripCrew by db.tripAccountingDao().observeAllCrew().collectAsState(initial = emptyList())
+    val allTripExpenses by db.tripAccountingDao().observeAllExpenses().collectAsState(initial = emptyList())
+    val allTripCatches by db.tripAccountingDao().observeAllCatches().collectAsState(initial = emptyList())
+    val (accountingByTripKey, standaloneAccountings) = remember(
+        pastTrips,
+        allTripAccountings,
+        allTripCrew,
+        allTripExpenses,
+        allTripCatches
+    ) {
+        val crewByAcc = allTripCrew.groupBy { it.accountingId }
+        val expensesByAcc = allTripExpenses.groupBy { it.accountingId }
+        val catchesByAcc = allTripCatches.groupBy { it.accountingId }
+        val tripUiKeys = pastTrips.map { it.uiKey }.toSet()
+        val byKey = mutableMapOf<String, TripAccountingQuickInfo>()
+        val standalone = mutableListOf<TripAccountingQuickInfo>()
+
+        for (acc in allTripAccountings) {
+            val crew = crewByAcc[acc.id].orEmpty()
+            val expenses = expensesByAcc[acc.id].orEmpty()
+            val catches = catchesByAcc[acc.id].orEmpty()
+            val summary = TripAccountingCalculator.computeSummary(crew, expenses, catches)
+            val info = TripAccountingQuickInfo(
+                accountingId = acc.id,
+                linkedTripKey = acc.linkedTripKey,
+                tripTitle = acc.tripTitle,
+                updatedAtMs = acc.updatedAtMs,
+                totalSales = summary.totalSales,
+                totalExpenses = summary.totalExpenses,
+                netProfit = summary.netProfit,
+                crewCount = crew.size,
+                totalShares = summary.totalShares
+            )
+            val resolvedKey = when {
+                acc.linkedTripKey in tripUiKeys -> acc.linkedTripKey
+                acc.fishingLogId != null && "log_${acc.fishingLogId}" in tripUiKeys -> "log_${acc.fishingLogId}"
+                acc.trackId != null && "trk_${acc.trackId}" in tripUiKeys -> "trk_${acc.trackId}"
+                else -> null
+            }
+            if (resolvedKey != null) {
+                byKey[resolvedKey] = info
+            } else {
+                standalone.add(info)
+            }
+        }
+        byKey to standalone
+    }
+    var activeAccountingDialogId by remember { mutableStateOf<Long?>(null) }
     var focusedTripHighlight by remember { mutableStateOf<FocusedTripHighlight?>(null) }
     val signalSpots by db.signalSpotDao().observeAll().collectAsState(initial = emptyList())
     val weatherCache by environmentRepo.weatherCache.collectAsState()
@@ -419,7 +482,10 @@ private fun BaharRootApp(
         waypoints.firstOrNull { it.category == WaypointCategory.HOME_PORT }
     }
 
-    var currentFix by remember { mutableStateOf<MarineLocationFix?>(null) }
+    val currentFix by ActiveNavigationHolder.latestFix.collectAsState()
+    var isIgnoringBatteryOptimizations by remember {
+        mutableStateOf(isAppIgnoringBatteryOptimizations(context))
+    }
     var compassReading by remember {
         mutableStateOf(
             CompassReading(
@@ -560,6 +626,8 @@ private fun BaharRootApp(
             environmentRepo.syncOverpassReefsAndShoals(db, lat, lon)
         }
 
+        if (!subscriptionManager.canAccess5DayWeather()) return@LaunchedEffect
+
         val now = System.currentTimeMillis()
         val cached = environmentRepo.weatherCache.value
         val needsRefresh = cached.isFallbackEstimate ||
@@ -592,6 +660,14 @@ private fun BaharRootApp(
         }
     }
 
+    // Periodically verify offline subscription clock guard against backward time tampering
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(60_000L)
+            subscriptionManager.refreshClockGuard()
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     var isAppForegroundResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -607,6 +683,8 @@ private fun BaharRootApp(
                 Lifecycle.Event.ON_RESUME -> {
                     isAppForegroundResumed = true
                     lastTouchOrMoveMs = System.currentTimeMillis()
+                    isIgnoringBatteryOptimizations = isAppIgnoringBatteryOptimizations(context)
+                    subscriptionManager.refreshClockGuard()
                 }
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
@@ -650,7 +728,34 @@ private fun BaharRootApp(
         }
     }
 
-    // Active 1s GPS updates in foreground, auto-throttled to 25s when stationary, stopped onPause/onStop
+    // Keep Foreground Service (PARTIAL_WAKE_LOCK + START_STICKY, 3s background GPS) alive during active guidance or trip
+    val shouldKeepForegroundService = hasLocationPermission &&
+        fishermanProfile.termsAcceptedV1 &&
+        hasEnteredAppAfterReg &&
+        (isRecordingTrack || activeRouteState.isActive || activeTripConfig.isActive)
+    var hasStartedForegroundTrackService by remember { mutableStateOf(false) }
+
+    LaunchedEffect(
+        shouldKeepForegroundService,
+        isRecordingTrack,
+        activeTripConfig.isActive,
+        activeRouteState.currentTarget?.name
+    ) {
+        if (shouldKeepForegroundService) {
+            val persistTrack = isRecordingTrack || activeTripConfig.isActive
+            val serviceTitle = when {
+                isRecordingTrack || activeTripConfig.isActive -> "رحلة ${activeTripConfig.targetSpecies}"
+                else -> activeRouteState.currentTarget?.name?.let { "التوجيه إلى $it" } ?: "ملاحة بحّار"
+            }
+            onStartTrackService(serviceTitle, persistTrack)
+            hasStartedForegroundTrackService = true
+        } else if (hasStartedForegroundTrackService) {
+            onStopTrackService()
+            hasStartedForegroundTrackService = false
+        }
+    }
+
+    // Active 1s GPS updates in foreground, auto-throttled to 25s when stationary; background handled seamlessly by TrackRecordingService
     LaunchedEffect(
         hasLocationPermission,
         hasEnteredAppAfterReg,
@@ -675,9 +780,8 @@ private fun BaharRootApp(
             gpsEngine.observeMarineLocation(
                 intervalMs = intervalMs,
                 minDistanceM = 0f
-            ).collect { fix ->
-                currentFix = fix
-                ActiveNavigationHolder.updateLiveLocation(fix)
+            ).collect { rawFix ->
+                val fix = ActiveNavigationHolder.updateLiveLocation(rawFix) ?: return@collect
                 TripComputer.onLocationFix(fix)
                 scope.launch(Dispatchers.IO) {
                     BreadcrumbTrackManager.recordFixIfDue(db, fix)
@@ -925,6 +1029,53 @@ private fun BaharRootApp(
         }
     }
 
+    fun shareSingleWaypointGpx(wp: WaypointEntity) {
+        scope.launch {
+            val formattedCoords = CoordinateUtils.formatPair(wp.latitude, wp.longitude, coordinateFormat)
+            val decimalCoords = String.format(Locale.US, "%.6f, %.6f", wp.latitude, wp.longitude)
+            val shareText = buildString {
+                append("نقطة بحّار: ${wp.name} (${wp.category.labelAr})\n")
+                append("الإحداثيات: $formattedCoords\n")
+                append("($decimalCoords)")
+            }
+            val gpxXml = withContext(Dispatchers.IO) {
+                GpxAndMapExporter.buildGpxXml(
+                    waypoints = listOf(wp),
+                    trackPoints = emptyList(),
+                    includeTracks = false
+                )
+            }
+            val fileResult = withContext(Dispatchers.IO) {
+                runCatching {
+                    val fileName = GpxAndMapExporter.buildGpxFileName()
+                    GpxAndMapExporter.writeGpxToCacheFile(context, fileName, gpxXml)
+                }
+            }
+            fileResult.onFailure {
+                val textIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_TEXT, shareText)
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(textIntent, "مشاركة النقطة"))
+                }.onFailure {
+                    snackbarHostState.showSnackbar("تعذر فتح تطبيق المشاركة")
+                }
+            }.onSuccess { file ->
+                GpxAndMapExporter.shareFileViaProvider(
+                    context = context,
+                    file = file,
+                    mimeType = "*/*",
+                    chooserTitle = "مشاركة نقطة \"${wp.name}\" (GPX / نص)",
+                    extraText = shareText,
+                    preferWhatsApp = false
+                ).onFailure {
+                    snackbarHostState.showSnackbar("تعذر فتح تطبيق المشاركة")
+                }
+            }
+        }
+    }
+
     fun exportGpxToDownloads(includeTracks: Boolean) {
         runWithLegacyStoragePermission {
             scope.launch {
@@ -1088,24 +1239,41 @@ private fun BaharRootApp(
                 else -> 0.0
             }
 
-            db.fishingLogDao().insert(
-                FishingLogEntity(
-                    spotName = spotName,
-                    latitude = lat,
-                    longitude = lon,
-                    fishSpecies = species,
-                    method = method,
-                    abundance = abundance,
-                    hourOfDay = nowHour,
-                    windKnots = weatherCache.activeWindKnots(),
-                    waveMeters = weatherCache.activeWaveMeters(),
-                    tideLabel = currentTide,
-                    trackId = candidateTrack?.id,
-                    durationMs = computedDurationMs,
-                    distanceMeters = computedDistanceM
+            val insertedLogId = withContext(Dispatchers.IO) {
+                val id = db.fishingLogDao().insert(
+                    FishingLogEntity(
+                        spotName = spotName,
+                        latitude = lat,
+                        longitude = lon,
+                        fishSpecies = species,
+                        method = method,
+                        abundance = abundance,
+                        hourOfDay = nowHour,
+                        windKnots = weatherCache.activeWindKnots(),
+                        waveMeters = weatherCache.activeWaveMeters(),
+                        tideLabel = currentTide,
+                        trackId = candidateTrack?.id,
+                        durationMs = computedDurationMs,
+                        distanceMeters = computedDistanceM
+                    )
                 )
-            )
-            showQuickCatchDialog = false
+                val activeDraftAcc = db.tripAccountingDao().getByLinkedTripKey("active_trip")
+                if (activeDraftAcc != null) {
+                    db.tripAccountingDao().updateAccounting(
+                        activeDraftAcc.copy(
+                            linkedTripKey = "log_$id",
+                            fishingLogId = id,
+                            trackId = candidateTrack?.id ?: activeDraftAcc.trackId,
+                            tripTitle = spotName.ifBlank { activeDraftAcc.tripTitle },
+                            updatedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                }
+                id
+            }
+            if (insertedLogId > 0L) {
+                showQuickCatchDialog = false
+            }
             snackbarHostState.showSnackbar("تم تسجيل حصيلة ($species · ${abundance.labelAr}) في السجل ✓")
         }
     }
@@ -1187,6 +1355,7 @@ private fun BaharRootApp(
     fun deleteTripRecord(trip: PastTripRecord) {
         scope.launch {
             withContext(Dispatchers.IO) {
+                db.tripAccountingDao().deleteByLinkedTripKey(trip.uiKey)
                 if (trip.logId != null) {
                     db.fishingLogDao().deleteById(trip.logId)
                 }
@@ -1204,6 +1373,178 @@ private fun BaharRootApp(
         }
     }
 
+    fun openOrCreateAccountingForTrip(trip: PastTripRecord) {
+        scope.launch {
+            val accId = withContext(Dispatchers.IO) {
+                val dao = db.tripAccountingDao()
+                val existing = dao.getByLinkedTripKey(trip.uiKey)
+                if (existing != null) {
+                    existing.id
+                } else {
+                    val newId = dao.insertAccounting(
+                        TripAccountingEntity(
+                            linkedTripKey = trip.uiKey,
+                            trackId = trip.trackId,
+                            fishingLogId = trip.logId,
+                            tripTitle = trip.title
+                        )
+                    )
+                    dao.insertCrewList(
+                        listOf(
+                            TripCrewEntity(
+                                accountingId = newId,
+                                name = "القارب",
+                                role = TripCrewRole.BOAT,
+                                shares = TripCrewRole.BOAT.defaultShares
+                            ),
+                            TripCrewEntity(
+                                accountingId = newId,
+                                name = "الناخوذة",
+                                role = TripCrewRole.CAPTAIN,
+                                shares = TripCrewRole.CAPTAIN.defaultShares
+                            )
+                        )
+                    )
+                    newId
+                }
+            }
+            activeAccountingDialogId = accId
+        }
+    }
+
+    fun openOrCreateActiveTripAccounting() {
+        scope.launch {
+            val accId = withContext(Dispatchers.IO) {
+                val dao = db.tripAccountingDao()
+                val existing = dao.getByLinkedTripKey("active_trip")
+                if (existing != null) {
+                    existing.id
+                } else {
+                    val title = if (activeTripConfig.isActive) {
+                        "رحلة ${activeTripConfig.targetSpecies}"
+                    } else {
+                        "دفتر رحلة جديدة"
+                    }
+                    val newId = dao.insertAccounting(
+                        TripAccountingEntity(
+                            linkedTripKey = "active_trip",
+                            tripTitle = title
+                        )
+                    )
+                    dao.insertCrewList(
+                        listOf(
+                            TripCrewEntity(
+                                accountingId = newId,
+                                name = "القارب",
+                                role = TripCrewRole.BOAT,
+                                shares = TripCrewRole.BOAT.defaultShares
+                            ),
+                            TripCrewEntity(
+                                accountingId = newId,
+                                name = "الناخوذة",
+                                role = TripCrewRole.CAPTAIN,
+                                shares = TripCrewRole.CAPTAIN.defaultShares
+                            )
+                        )
+                    )
+                    newId
+                }
+            }
+            activeAccountingDialogId = accId
+        }
+    }
+
+    fun createNewStandaloneAccounting() {
+        scope.launch {
+            val accId = withContext(Dispatchers.IO) {
+                val dao = db.tripAccountingDao()
+                val newId = dao.insertAccounting(
+                    TripAccountingEntity(
+                        linkedTripKey = "manual_${System.currentTimeMillis()}",
+                        tripTitle = "رحلة صيد ${allTripAccountings.size + 1}"
+                    )
+                )
+                dao.insertCrewList(
+                    listOf(
+                        TripCrewEntity(
+                            accountingId = newId,
+                            name = "القارب",
+                            role = TripCrewRole.BOAT,
+                            shares = TripCrewRole.BOAT.defaultShares
+                        ),
+                        TripCrewEntity(
+                            accountingId = newId,
+                            name = "الناخوذة",
+                            role = TripCrewRole.CAPTAIN,
+                            shares = TripCrewRole.CAPTAIN.defaultShares
+                        )
+                    )
+                )
+                newId
+            }
+            activeAccountingDialogId = accId
+        }
+    }
+
+    fun deleteAccountingById(accountingId: Long) {
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                db.tripAccountingDao().deleteAccountingById(accountingId)
+            }
+            if (activeAccountingDialogId == accountingId) {
+                activeAccountingDialogId = null
+            }
+            snackbarHostState.showSnackbar("تم حذف دفتر الحساب ✓")
+        }
+    }
+
+    fun saveCrewDraftsForActiveTrip(
+        tripTitle: String,
+        crewDrafts: List<TripSetupCrewDraft>,
+        preserveExistingIfPresent: Boolean = false
+    ) {
+        if (crewDrafts.isEmpty()) return
+        scope.launch {
+            withContext(Dispatchers.IO) {
+                val dao = db.tripAccountingDao()
+                val now = System.currentTimeMillis()
+                val existing = dao.getByLinkedTripKey("active_trip")
+                val accId = if (existing != null) {
+                    dao.updateAccounting(existing.copy(tripTitle = tripTitle, updatedAtMs = now))
+                    existing.id
+                } else {
+                    dao.insertAccounting(
+                        TripAccountingEntity(
+                            linkedTripKey = "active_trip",
+                            tripTitle = tripTitle,
+                            createdAtMs = now,
+                            updatedAtMs = now
+                        )
+                    )
+                }
+                val existingCrew = dao.getCrewForAccounting(accId)
+                val shouldPreserve = preserveExistingIfPresent &&
+                    existingCrew.isNotEmpty() &&
+                    crewDrafts.none { it.role == TripCrewRole.SAILOR }
+                if (!shouldPreserve) {
+                    dao.deleteCrewForAccounting(accId)
+                    dao.insertCrewList(
+                        crewDrafts.map { draft ->
+                            TripCrewEntity(
+                                accountingId = accId,
+                                name = draft.name,
+                                role = draft.role,
+                                shares = draft.shares,
+                                advanceAmount = draft.advanceAmount,
+                                deductAdvance = draft.deductAdvance
+                            )
+                        }
+                    )
+                }
+            }
+        }
+    }
+
     fun handleReturnToPortOrSetPort() {
         val port = homePortWaypoint
         if (port != null) {
@@ -1214,7 +1555,16 @@ private fun BaharRootApp(
         }
     }
 
+    fun openProUpgradeGate(featureLabel: String, startInActivation: Boolean = false) {
+        upgradeGateStartInActivation = startInActivation
+        upgradeGateFeature = featureLabel
+    }
+
     fun handleRefreshWeather() {
+        if (!subscriptionManager.canAccess5DayWeather()) {
+            openProUpgradeGate("توقعات الطقس البحري لـ 5 أيام")
+            return
+        }
         scope.launch {
             isSyncingWeather = true
             val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
@@ -1237,14 +1587,14 @@ private fun BaharRootApp(
     }
 
     fun toggleTrackRecording() {
-        if (!isRecordingTrack && !subscriptionManager.canRecordLongTracks()) {
-            upgradeGateFeature = "تسجيل مسارات الرحلات الطويلة في الخلفية"
-        } else if (isRecordingTrack) {
-            onStopTrackService()
+        if (isRecordingTrack) {
             isRecordingTrack = false
+            if (!activeRouteState.isActive && !activeTripConfig.isActive) {
+                onStopTrackService()
+            }
             showQuickCatchDialog = true
         } else {
-            onStartTrackService("رحلة ${activeTripConfig.targetSpecies}")
+            onStartTrackService("رحلة ${activeTripConfig.targetSpecies}", true)
             isRecordingTrack = true
         }
     }
@@ -1337,7 +1687,11 @@ private fun BaharRootApp(
                         leadingIcon = { Icon(BaharIcons.SmartSparkle, contentDescription = null) },
                         onClick = {
                             showMoreDropdown = false
-                            activeView = BaharViewMode.WEATHER
+                            if (!subscriptionManager.canAccess5DayWeather()) {
+                                openProUpgradeGate("توقعات الطقس البحري لـ 5 أيام")
+                            } else {
+                                activeView = BaharViewMode.WEATHER
+                            }
                         }
                     )
                     DropdownMenuItem(
@@ -1441,7 +1795,11 @@ private fun BaharRootApp(
                         text = { Text("الطقس البحري الدقيق (5 أيام)") },
                         onClick = {
                             showMoreDropdown = false
-                            activeView = BaharViewMode.WEATHER
+                            if (!subscriptionManager.canAccess5DayWeather()) {
+                                openProUpgradeGate("توقعات الطقس البحري لـ 5 أيام")
+                            } else {
+                                activeView = BaharViewMode.WEATHER
+                            }
                         }
                     )
 
@@ -1552,7 +1910,7 @@ private fun BaharRootApp(
                         },
                         onClick = {
                             showMoreDropdown = false
-                            upgradeGateFeature = "إدارة وتفعيل باقة بحّار Pro"
+                            openProUpgradeGate("إدارة وتفعيل باقة بحّار Pro", startInActivation = true)
                         }
                     )
 
@@ -1655,8 +2013,12 @@ private fun BaharRootApp(
                                 selected = activeView == mode,
                                 onClick = {
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                    activeView = mode
                                     scope.launch { drawerState.close() }
+                                    if (mode == BaharViewMode.WEATHER && !subscriptionManager.canAccess5DayWeather()) {
+                                        openProUpgradeGate("توقعات الطقس البحري لـ 5 أيام")
+                                    } else {
+                                        activeView = mode
+                                    }
                                 },
                                 modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                             )
@@ -1879,7 +2241,7 @@ private fun BaharRootApp(
                             selected = false,
                             onClick = {
                                 scope.launch { drawerState.close() }
-                                upgradeGateFeature = "إدارة وتفعيل باقة بحّار Pro"
+                                openProUpgradeGate("إدارة وتفعيل باقة بحّار Pro", startInActivation = true)
                             },
                             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                         )
@@ -2000,8 +2362,14 @@ private fun BaharRootApp(
                             batteryPercent = batteryPercent,
                             weatherCache = weatherCache,
                             isSyncingWeather = isSyncingWeather,
-                            showForecastDialog = showForecastDialog,
-                            onOpenForecastDialog = { showForecastDialog = true },
+                            showForecastDialog = showForecastDialog && subscriptionManager.canAccess5DayWeather(),
+                            onOpenForecastDialog = {
+                                if (!subscriptionManager.canAccess5DayWeather()) {
+                                    openProUpgradeGate("توقعات الطقس البحري لـ 5 أيام")
+                                } else {
+                                    showForecastDialog = true
+                                }
+                            },
                             onDismissForecastDialog = { showForecastDialog = false },
                             onRefreshWeather = { handleRefreshWeather() },
                             onSaveMyLocation = {
@@ -2015,7 +2383,9 @@ private fun BaharRootApp(
                             },
                             onReturnToPortOrSetPort = { handleReturnToPortOrSetPort() },
                             onOpenSosAction = {
-                                if (nearbyState.connectedCount > 0 && currentFix != null) {
+                                if (!subscriptionManager.canUseNearbyBoatChat()) {
+                                    openProUpgradeGate("الدردشة واللاسلكي وتوصيل القوارب (Nearby)")
+                                } else if (nearbyState.connectedCount > 0 && currentFix != null) {
                                     showSosConfirmDialog = true
                                 } else {
                                     preselectedShareWaypoint = null
@@ -2064,8 +2434,12 @@ private fun BaharRootApp(
                             onOpenQuickCatchLog = { showQuickCatchDialog = true },
                             onOpenSmartAdvisor = { showSmartAdvisorSheet = true },
                             onShareWaypoint = { wp ->
-                                preselectedShareWaypoint = wp
-                                showNearbyShareDialog = true
+                                if (!subscriptionManager.canUseNearbyBoatChat()) {
+                                    openProUpgradeGate("الدردشة واللاسلكي وتوصيل القوارب (Nearby)")
+                                } else {
+                                    preselectedShareWaypoint = wp
+                                    showNearbyShareDialog = true
+                                }
                             },
                             onEditWaypoint = { wp ->
                                 editingWaypoint = wp
@@ -2173,8 +2547,12 @@ private fun BaharRootApp(
                             onSelectFilter = { filter -> activeMapFilter = filter },
                             onToggleSignalSpots = { showSignalSpotsOnMap = !showSignalSpotsOnMap },
                             onOpenNearbyShare = {
-                                preselectedShareWaypoint = null
-                                showNearbyShareDialog = true
+                                if (!subscriptionManager.canUseNearbyBoatChat()) {
+                                    openProUpgradeGate("الدردشة واللاسلكي وتوصيل القوارب (Nearby)")
+                                } else {
+                                    preselectedShareWaypoint = null
+                                    showNearbyShareDialog = true
+                                }
                             },
                             onToggleCrosshairRoute = {
                                 isCrosshairRouteBuilderActive = !isCrosshairRouteBuilderActive
@@ -2194,7 +2572,23 @@ private fun BaharRootApp(
                                     ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                                 }
                             },
-                            onOpenSaveOptions = { showSaveOptionsDialog = true }
+                            onOpenSaveOptions = { showSaveOptionsDialog = true },
+                            canDownloadCoastalOfflineMaps = subscriptionManager.canDownloadCoastalMaps30Km(),
+                            subscriptionExpiryDaysRemaining = if (!dismissedExpiryReminder && subState.isExpiringSoon(5)) {
+                                subState.remainingDays()
+                            } else {
+                                null
+                            },
+                            onRenewSubscription = {
+                                openProUpgradeGate("تجديد اشتراك باقة بحّار Pro", startInActivation = true)
+                            },
+                            onDismissExpiryReminder = {
+                                dismissedExpiryReminder = true
+                            },
+                            needsBatteryOptimizationExemption = !isIgnoringBatteryOptimizations,
+                            onRequestBatteryOptimizationExemption = {
+                                requestIgnoreBatteryOptimizations(context)
+                            }
                         )
 
                         BaharViewMode.COMPASS -> Box(
@@ -2225,6 +2619,10 @@ private fun BaharRootApp(
                                 onSwitchToMap = {
                                     isPowerSaveNightCompass = false
                                     activeView = BaharViewMode.MAP
+                                },
+                                needsBatteryOptimizationExemption = !isIgnoringBatteryOptimizations,
+                                onRequestBatteryOptimizationExemption = {
+                                    requestIgnoreBatteryOptimizations(context)
                                 }
                             )
                         }
@@ -2237,6 +2635,12 @@ private fun BaharRootApp(
                         ) {
                             PastTripsScreen(
                                 trips = pastTrips,
+                                accountingByTripKey = accountingByTripKey,
+                                standaloneAccountings = standaloneAccountings,
+                                onOpenTripAccounting = { trip -> openOrCreateAccountingForTrip(trip) },
+                                onOpenAccountingById = { id -> activeAccountingDialogId = id },
+                                onCreateNewAccounting = { createNewStandaloneAccounting() },
+                                onDeleteAccounting = { id -> deleteAccountingById(id) },
                                 onViewOnMap = { trip -> viewTripOnMap(trip) },
                                 onShareTripGpx = { trip -> shareTripGpx(trip) },
                                 onDeleteTrip = { trip -> deleteTripRecord(trip) },
@@ -2254,11 +2658,42 @@ private fun BaharRootApp(
                                 .padding(14.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            MarineWeatherForecastCard(
-                                weatherCache = weatherCache,
-                                onRefreshWeather = { handleRefreshWeather() },
-                                isSyncingWeather = isSyncingWeather
-                            )
+                            if (!subscriptionManager.canAccess5DayWeather()) {
+                                Card(
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(18.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Text(
+                                            text = "توقعات الطقس البحري لـ 5 أيام (باقة Pro)",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                        Text(
+                                            text = "تتيح باقة بحّار Pro استعراض وحفظ توقعات الرياح والأمواج والطقس البحري لـ 5 أيام أوفلاين قبل الإبحار.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Button(
+                                            onClick = {
+                                                openProUpgradeGate("توقعات الطقس البحري لـ 5 أيام")
+                                            },
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text("ترقية الاشتراك", fontWeight = FontWeight.Bold)
+                                        }
+                                    }
+                                }
+                            } else {
+                                MarineWeatherForecastCard(
+                                    weatherCache = weatherCache,
+                                    onRefreshWeather = { handleRefreshWeather() },
+                                    isSyncingWeather = isSyncingWeather
+                                )
+                            }
                         }
 
                         BaharViewMode.MOON_TIDES -> Column(
@@ -2292,6 +2727,8 @@ private fun BaharRootApp(
                                 currentLon = validFix?.longitude ?: initialAnchorLon,
                                 hasRealGpsFix = validFix != null,
                                 isNightAmoled = isNightAmoled,
+                                isProActive = subscriptionManager.canDownloadCoastalMaps30Km(),
+                                onRequireProUpgrade = { feat -> openProUpgradeGate(feat) },
                                 onOpenMapTab = { activeView = BaharViewMode.MAP }
                             )
                         }
@@ -2301,8 +2738,8 @@ private fun BaharRootApp(
                                 .fillMaxSize()
                                 .padding(innerPadding)
                                 .navigationBarsPadding(),
-                            contentPadding = PaddingValues(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                         item {
                             val isProActive = subState.isCurrentlyActive()
@@ -2312,13 +2749,13 @@ private fun BaharRootApp(
                                 } else {
                                     MaterialTheme.colorScheme.surfaceContainerLow
                                 },
-                                shape = RoundedCornerShape(14.dp),
+                                shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        .padding(horizontal = 12.dp, vertical = 7.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2358,23 +2795,24 @@ private fun BaharRootApp(
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 Button(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         openAddWaypointEditor()
                                     },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
+                                        .defaultMinSize(minHeight = 40.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Add,
-                                        contentDescription = null
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = "إضافة نقطة",
                                         fontWeight = FontWeight.Bold,
@@ -2390,16 +2828,17 @@ private fun BaharRootApp(
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = MaterialTheme.colorScheme.secondary
                                     ),
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
+                                        .defaultMinSize(minHeight = 40.dp)
                                 ) {
                                     Icon(
                                         imageVector = BaharIcons.Share,
-                                        contentDescription = null
+                                        contentDescription = null,
+                                        modifier = Modifier.size(18.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = "مشاركة / تصدير",
                                         fontWeight = FontWeight.Bold,
@@ -2415,10 +2854,10 @@ private fun BaharRootApp(
                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                     showManualCoordinateDialog = true
                                 },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .defaultMinSize(minHeight = 46.dp)
+                                    .defaultMinSize(minHeight = 40.dp)
                             ) {
                                 Text(
                                     text = "إدخال إحداثيات يدوياً (ماجلان / عشري / DMS)",
@@ -2432,22 +2871,22 @@ private fun BaharRootApp(
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 OutlinedButton(
                                     onClick = {
                                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                         saveWaypointNow(WaypointCategory.HOME_PORT)
                                     },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
+                                        .defaultMinSize(minHeight = 40.dp)
                                 ) {
                                     Text(
                                         text = "حفظ كميناء",
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 2,
+                                        maxLines = 1,
                                         textAlign = TextAlign.Center
                                     )
                                 }
@@ -2468,15 +2907,16 @@ private fun BaharRootApp(
                                             }
                                         }
                                     },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 48.dp)
+                                        .defaultMinSize(minHeight = 40.dp)
                                 ) {
                                     Text(
                                         text = "تحديث مناطق الصيد",
                                         fontWeight = FontWeight.Bold,
-                                        maxLines = 2,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
                                         textAlign = TextAlign.Center
                                     )
                                 }
@@ -2486,14 +2926,14 @@ private fun BaharRootApp(
                         item {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
                                 OutlinedButton(
                                     onClick = { showTripSetupDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 46.dp)
+                                        .defaultMinSize(minHeight = 40.dp)
                                 ) {
                                     Text(
                                         text = if (activeTripConfig.isActive) "إعدادات الرحلة" else "بدء رحلة صيد",
@@ -2503,10 +2943,10 @@ private fun BaharRootApp(
                                 }
                                 Button(
                                     onClick = { showQuickCatchDialog = true },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .defaultMinSize(minHeight = 46.dp)
+                                        .defaultMinSize(minHeight = 40.dp)
                                 ) {
                                     Text(
                                         text = "تسجيل حصيلة الصيد",
@@ -2521,13 +2961,13 @@ private fun BaharRootApp(
                             item {
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp)
+                                    shape = RoundedCornerShape(12.dp)
                                 ) {
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(18.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                            .padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         Text(
                                             text = "لا توجد نقاط محفوظة بعد",
@@ -2544,174 +2984,130 @@ private fun BaharRootApp(
                             }
                         }
 
+                        val validFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+                        val refLat = validFix?.latitude ?: initialAnchorLat
+                        val refLon = validFix?.longitude ?: initialAnchorLon
+                        val hasReference = refLat != 0.0 || refLon != 0.0
+
                         items(waypoints, key = { it.id }) { wp ->
+                            val distanceLabel = if (hasReference) {
+                                val distM = OfflineGpsEngine.distanceMeters(refLat, refLon, wp.latitude, wp.longitude)
+                                if (distM < 1000.0) {
+                                    "${distM.roundToInt()} م"
+                                } else {
+                                    String.format(Locale.US, "%.2f NM", distM / 1852.0)
+                                }
+                            } else {
+                                "—"
+                            }
+                            val coordsText = CoordinateUtils.formatPair(wp.latitude, wp.longitude, coordinateFormat)
+
                             Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .animateContentSize(),
-                                shape = RoundedCornerShape(16.dp)
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
-                                    Column(modifier = Modifier.fillMaxWidth()) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
                                         Text(
                                             text = wp.name,
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.Bold
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
                                         Text(
-                                            text = "${wp.category.labelAr} · ${CoordinateUtils.formatPair(wp.latitude, wp.longitude, coordinateFormat)}",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = "· ${wp.category.labelAr}",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        if (wp.notes.isNotBlank()) {
-                                            Text(
-                                                text = wp.notes,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
                                     }
+
+                                    Text(
+                                        text = "$coordsText · $distanceLabel",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontFamily = FontFamily.Monospace,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Button(
+                                        IconButton(
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 startRouteOnMap(wp, switchToMap = false)
                                                 activeView = BaharViewMode.COMPASS
                                             },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                            modifier = Modifier
-                                                .weight(1.25f)
-                                                .defaultMinSize(minHeight = 46.dp)
+                                            modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
                                                 imageVector = BaharIcons.CompassExplore,
-                                                contentDescription = null
+                                                contentDescription = "توجيه بالبوصلة",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            Spacer(modifier = Modifier.width(6.dp))
-                                            Text("توجيه بالبوصلة", fontWeight = FontWeight.Bold, maxLines = 1)
                                         }
 
-                                        OutlinedButton(
-                                            onClick = {
-                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                startRouteOnMap(wp, switchToMap = true)
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                            modifier = Modifier
-                                                .weight(0.85f)
-                                                .defaultMinSize(minHeight = 46.dp)
-                                        ) {
-                                            Text("مسار الخريطة", fontWeight = FontWeight.SemiBold, maxLines = 1)
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        OutlinedButton(
+                                        IconButton(
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 editingWaypoint = wp
                                             },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                            modifier = Modifier
-                                                .weight(1.2f)
-                                                .defaultMinSize(minHeight = 44.dp)
+                                            modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Edit,
-                                                contentDescription = null
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "تعديل الاسم والنوع",
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1
+                                                contentDescription = "تعديل الاسم والنوع",
+                                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
 
-                                        OutlinedButton(
+                                        IconButton(
+                                            onClick = {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                shareSingleWaypointGpx(wp)
+                                            },
+                                            modifier = Modifier.size(36.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = BaharIcons.Share,
+                                                contentDescription = "مشاركة GPX أو نص",
+                                                tint = MaterialTheme.colorScheme.secondary,
+                                                modifier = Modifier.size(20.dp)
+                                            )
+                                        }
+
+                                        IconButton(
                                             onClick = {
                                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                                 deletingWaypoint = wp
                                             },
-                                            colors = ButtonDefaults.outlinedButtonColors(
-                                                contentColor = MaterialTheme.colorScheme.error
-                                            ),
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 10.dp),
-                                            modifier = Modifier
-                                                .weight(0.9f)
-                                                .defaultMinSize(minHeight = 44.dp)
+                                            modifier = Modifier.size(36.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Default.Delete,
-                                                contentDescription = null
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Text(
-                                                text = "حذف النقطة",
-                                                fontWeight = FontWeight.Bold,
-                                                maxLines = 1
-                                            )
-                                        }
-                                    }
-
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        if (!wp.voiceNotePath.isNullOrBlank()) {
-                                            OutlinedButton(
-                                                onClick = {
-                                                    if (playingVoiceWaypointId == wp.id) {
-                                                        voiceRecorder.stopPlayback()
-                                                        playingVoiceWaypointId = null
-                                                    } else {
-                                                        playingVoiceWaypointId = wp.id
-                                                        voiceRecorder.playVoiceNote(wp.voiceNotePath) {
-                                                            playingVoiceWaypointId = null
-                                                        }
-                                                    }
-                                                },
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .defaultMinSize(minHeight = 44.dp)
-                                            ) {
-                                                Text(
-                                                    text = if (playingVoiceWaypointId == wp.id) "إيقاف الصوت" else "تشغيل الصوت",
-                                                    maxLines = 2,
-                                                    textAlign = TextAlign.Center
-                                                )
-                                            }
-                                        }
-
-                                        OutlinedButton(
-                                            onClick = {
-                                                preselectedShareWaypoint = wp
-                                                showNearbyShareDialog = true
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .defaultMinSize(minHeight = 44.dp)
-                                        ) {
-                                            Text(
-                                                text = "إرسال لقارب",
-                                                maxLines = 2,
-                                                textAlign = TextAlign.Center
+                                                contentDescription = "حذف النقطة",
+                                                tint = MaterialTheme.colorScheme.error,
+                                                modifier = Modifier.size(20.dp)
                                             )
                                         }
                                     }
@@ -2734,12 +3130,19 @@ private fun BaharRootApp(
                 activeSafetyTrip = activeSafetyTrip,
                 defaultDestinationHint = navigationMetrics?.targetName ?: "منطقة الصيد",
                 onOpenFamilySettings = { showFamilySafetySettingsDialog = true },
-                onStartTrip = { species: String, method: FishingMethod, alsoStartTrack: Boolean, notifyFamily: Boolean, destination: String, expectedReturnMs: Long ->
+                onOpenActiveAccounting = { openOrCreateActiveTripAccounting() },
+                onStartTrip = { species: String, method: FishingMethod, alsoStartTrack: Boolean, notifyFamily: Boolean, destination: String, expectedReturnMs: Long, crewDrafts: List<TripSetupCrewDraft> ->
+                    val wasAlreadyActive = activeTripConfig.isActive
                     ActiveNavigationHolder.startTrip(species, method)
                     showTripSetupDialog = false
+                    saveCrewDraftsForActiveTrip(
+                        tripTitle = "رحلة $species",
+                        crewDrafts = crewDrafts,
+                        preserveExistingIfPresent = wasAlreadyActive
+                    )
                     if (alsoStartTrack && !isRecordingTrack) {
                         if (subscriptionManager.canRecordLongTracks()) {
-                            onStartTrackService("رحلة $species")
+                            onStartTrackService("رحلة $species", true)
                             isRecordingTrack = true
                         }
                     }
@@ -2886,7 +3289,11 @@ private fun BaharRootApp(
                     TextButton(
                         onClick = {
                             showSosConfirmDialog = false
-                            showNearbyShareDialog = true
+                            if (!subscriptionManager.canUseNearbyBoatChat()) {
+                                openProUpgradeGate("الدردشة واللاسلكي وتوصيل القوارب (Nearby)")
+                            } else {
+                                showNearbyShareDialog = true
+                            }
                         }
                     ) {
                         Text("إدارة القوارب")
@@ -2994,7 +3401,7 @@ private fun BaharRootApp(
             )
         }
 
-        if (showNearbyShareDialog) {
+        if (showNearbyShareDialog && subscriptionManager.canUseNearbyBoatChat()) {
             NearbyShareDialog(
                 nearbyManager = nearbyManager,
                 deviceId = subState.deviceId,
@@ -3027,6 +3434,8 @@ private fun BaharRootApp(
                 targetLat = targetLat,
                 targetLon = targetLon,
                 isNightAmoled = isNightAmoled,
+                isProActive = subscriptionManager.canDownloadCoastalMaps30Km(),
+                onRequireProUpgrade = { feat -> openProUpgradeGate(feat) },
                 autoCacheManager = autoCacheManager,
                 offlineMapManager = offlineMapManager,
                 onOpenOfflineMapsScreen = { activeView = BaharViewMode.OFFLINE_MAPS },
@@ -3315,13 +3724,17 @@ private fun BaharRootApp(
 
         upgradeGateFeature?.let { feature ->
             UpgradeGateDialog(
-                deviceId = subState.deviceId,
+                subscriptionState = subState,
                 lockedFeatureName = feature,
+                startInActivationStep = upgradeGateStartInActivation,
                 onActivateOfflineKey = { key ->
                     val res = subscriptionManager.activateWithOfflineKey(key)
                     res.valid to res.reason
                 },
-                onDismiss = { upgradeGateFeature = null }
+                onDismiss = {
+                    upgradeGateFeature = null
+                    upgradeGateStartInActivation = false
+                }
             )
         }
 
@@ -3353,6 +3766,40 @@ private fun BaharRootApp(
                 appUpdateManager.dismissDialog()
             }
         )
+
+        activeAccountingDialogId?.let { accountingId ->
+            TripAccountingDialog(
+                db = db,
+                accountingId = accountingId,
+                onDismiss = { activeAccountingDialogId = null }
+            )
         }
+        }
+    }
+}
+
+private fun isAppIgnoringBatteryOptimizations(context: Context): Boolean {
+    val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return true
+    return pm.isIgnoringBatteryOptimizations(context.packageName)
+}
+
+private fun requestIgnoreBatteryOptimizations(context: Context) {
+    val directIntent = Intent(
+        Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${context.packageName}")
+    ).apply {
+        if (context !is Activity) {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+    runCatching {
+        context.startActivity(directIntent)
+    }.onFailure {
+        val fallbackIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).apply {
+            if (context !is Activity) {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        }
+        runCatching { context.startActivity(fallbackIntent) }
     }
 }

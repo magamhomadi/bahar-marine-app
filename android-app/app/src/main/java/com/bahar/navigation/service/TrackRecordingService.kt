@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.bahar.navigation.MainActivity
 import com.bahar.navigation.R
@@ -21,6 +22,7 @@ import com.bahar.navigation.location.MarineLocationFix
 import com.bahar.navigation.location.NavigationMetrics
 import com.bahar.navigation.location.OfflineGpsEngine
 import com.bahar.navigation.location.SignalMonitorEngine
+import com.bahar.navigation.location.TripComputer
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -40,6 +42,7 @@ class TrackRecordingService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var activeTrackId: Long = -1L
+    private var shouldPersistTrackEntity: Boolean = true
     private var lastLat: Double? = null
     private var lastLon: Double? = null
     private var lastSavedPointLat: Double? = null
@@ -49,6 +52,7 @@ class TrackRecordingService : Service() {
     private var recordingJob: Job? = null
     private var batchFlushJob: Job? = null
     private var metricsObserverJob: Job? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     private val batchMutex = Mutex()
     private val pendingPointsBatch = mutableListOf<TrackPointEntity>()
@@ -61,8 +65,12 @@ class TrackRecordingService : Service() {
                 stopRecordingAndSelf()
                 return START_NOT_STICKY
             }
-            ACTION_START -> {
-                val title = intent.getStringExtra(EXTRA_TRACK_TITLE) ?: "رحلة صيد"
+            ACTION_START, null -> {
+                val title = intent?.getStringExtra(EXTRA_TRACK_TITLE) ?: "ملاحة بحّار النشطة"
+                val persistTrack = intent?.getBooleanExtra(EXTRA_PERSIST_TRACK_ENTITY, true) ?: true
+
+                acquirePartialWakeLock()
+                ActiveNavigationHolder.setBackgroundTrackingActive(true)
                 startForeground(
                     NOTIFICATION_ID,
                     buildNotification(
@@ -70,11 +78,61 @@ class TrackRecordingService : Service() {
                         metrics = ActiveNavigationHolder.liveMetrics.value
                     )
                 )
-                startRecording(title)
-                observeNavigationUpdates()
+
+                if (recordingJob?.isActive == true) {
+                    // Upgrade active guidance-only tracking to persistent track recording if requested
+                    if (persistTrack && !shouldPersistTrackEntity) {
+                        shouldPersistTrackEntity = true
+                        serviceScope.launch {
+                            ensureTrackEntityCreated(AppDatabase.getInstance(applicationContext), title)
+                        }
+                    }
+                    refreshNotification(
+                        speedKnots = latestFix?.speedKnots ?: ActiveNavigationHolder.latestFix.value?.speedKnots ?: 0.0,
+                        metrics = ActiveNavigationHolder.liveMetrics.value
+                    )
+                } else {
+                    shouldPersistTrackEntity = persistTrack
+                    startRecording(title, persistTrack)
+                    observeNavigationUpdates()
+                }
             }
         }
         return START_STICKY
+    }
+
+    private fun acquirePartialWakeLock() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val existing = wakeLock ?: pm.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                WAKE_LOCK_TAG
+            ).apply {
+                setReferenceCounted(false)
+                wakeLock = this
+            }
+            if (!existing.isHeld) {
+                existing.acquire(WAKE_LOCK_TIMEOUT_MS)
+            }
+        }
+    }
+
+    private fun releasePartialWakeLock() {
+        runCatching {
+            wakeLock?.let { wl ->
+                if (wl.isHeld) {
+                    wl.release()
+                }
+            }
+        }
+        wakeLock = null
+    }
+
+    private suspend fun ensureTrackEntityCreated(db: AppDatabase, title: String): Long {
+        if (activeTrackId > 0L) return activeTrackId
+        val newId = db.trackDao().insertTrack(TrackEntity(title = title))
+        activeTrackId = newId
+        return newId
     }
 
     private fun observeNavigationUpdates() {
@@ -89,13 +147,14 @@ class TrackRecordingService : Service() {
         }
     }
 
-    private fun startRecording(title: String) {
+    private fun startRecording(title: String, persistTrack: Boolean) {
         val db = AppDatabase.getInstance(applicationContext)
         val gpsEngine = OfflineGpsEngine(applicationContext)
         val signalMonitor = SignalMonitorEngine(applicationContext)
 
         recordingJob?.cancel()
         batchFlushJob?.cancel()
+        activeTrackId = -1L
         lastLat = null
         lastLon = null
         lastSavedPointLat = null
@@ -110,26 +169,28 @@ class TrackRecordingService : Service() {
         }
 
         recordingJob = serviceScope.launch {
-            val trackId = db.trackDao().insertTrack(TrackEntity(title = title))
-            activeTrackId = trackId
+            if (persistTrack) {
+                ensureTrackEntityCreated(db, title)
+            }
 
-            // Background battery-saving profile: GPS every 15s or 15m
+            // Background Doze-resistant profile: GPS every 3 seconds with WakeLock active
             gpsEngine.observeMarineLocation(
                 intervalMs = BACKGROUND_GPS_INTERVAL_MS,
                 minDistanceM = BACKGROUND_GPS_MIN_DISTANCE_M
             )
                 .catch { /* Keep service alive on transient GPS gaps */ }
-                .collect { fix ->
+                .collect { rawFix ->
+                    // Filter (accuracy <= 50m, anti-jump, stationary deadband) & weighted 20/30/50 smoothing
+                    val fix = ActiveNavigationHolder.updateLiveLocation(rawFix) ?: return@collect
                     latestFix = fix
-                    ActiveNavigationHolder.updateLiveLocation(fix)
+                    TripComputer.onLocationFix(fix)
+
                     refreshNotification(
                         speedKnots = fix.speedKnots,
                         metrics = ActiveNavigationHolder.liveMetrics.value
                     )
 
-                    if (fix.accuracyMeters > 45f) return@collect
-
-                    // Record into 5-day (120h) Magellan breadcrumb trail
+                    // Record into 5-day (120h) Magellan breadcrumb trail even while screen is off
                     runCatching {
                         BreadcrumbTrackManager.recordFixIfDue(db, fix)
                     }
@@ -154,7 +215,9 @@ class TrackRecordingService : Service() {
                     lastLat = fix.latitude
                     lastLon = fix.longitude
 
-                    // Record track point into memory batch every 10 meters, flush to Room every 60 seconds
+                    if (!shouldPersistTrackEntity) return@collect
+
+                    val trackId = ensureTrackEntityCreated(db, title)
                     val savedLat = lastSavedPointLat
                     val savedLon = lastSavedPointLon
                     val movedSinceSaved = if (savedLat != null && savedLon != null) {
@@ -225,6 +288,9 @@ class TrackRecordingService : Service() {
         recordingJob?.cancel()
         batchFlushJob?.cancel()
         metricsObserverJob?.cancel()
+        ActiveNavigationHolder.setBackgroundTrackingActive(false)
+        releasePartialWakeLock()
+
         serviceScope.launch {
             val db = AppDatabase.getInstance(applicationContext)
             flushPendingBatch(db)
@@ -265,7 +331,7 @@ class TrackRecordingService : Service() {
                 "${"%.2f".format(totalDistanceMeters / 1852.0)} NM"
             }
             titleText = getString(R.string.track_notification_title)
-            bodyText = "السرعة: $speedText · المسجل: $recordedDistText · بدون هدف محدد"
+            bodyText = "السرعة: $speedText · المسجل: $recordedDistText · تتبع مستمر بالخلفية"
         }
 
         val openAppIntent = Intent(this, MainActivity::class.java).apply {
@@ -290,6 +356,8 @@ class TrackRecordingService : Service() {
     }
 
     override fun onDestroy() {
+        ActiveNavigationHolder.setBackgroundTrackingActive(false)
+        releasePartialWakeLock()
         serviceScope.cancel()
         super.onDestroy()
     }
@@ -300,9 +368,12 @@ class TrackRecordingService : Service() {
         const val ACTION_START = "com.bahar.navigation.ACTION_START_TRACK"
         const val ACTION_STOP = "com.bahar.navigation.ACTION_STOP_TRACK"
         const val EXTRA_TRACK_TITLE = "extra_track_title"
+        const val EXTRA_PERSIST_TRACK_ENTITY = "extra_persist_track_entity"
 
-        private const val BACKGROUND_GPS_INTERVAL_MS = 15_000L
-        private const val BACKGROUND_GPS_MIN_DISTANCE_M = 15f
+        private const val WAKE_LOCK_TAG = "Bahar:TrackLocationWakeLock"
+        private const val WAKE_LOCK_TIMEOUT_MS = 12L * 60L * 60L * 1000L
+        private const val BACKGROUND_GPS_INTERVAL_MS = 3_000L
+        private const val BACKGROUND_GPS_MIN_DISTANCE_M = 0f
         private const val TRACK_POINT_MIN_DISTANCE_METERS = 10.0
         private const val BATCH_FLUSH_INTERVAL_MS = 60_000L
         private const val MAX_IN_MEMORY_BATCH_SIZE = 32

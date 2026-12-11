@@ -47,6 +47,8 @@ fun MapDownloadSettingsDialog(
     targetLat: Double,
     targetLon: Double,
     isNightAmoled: Boolean,
+    isProActive: Boolean = true,
+    onRequireProUpgrade: (String) -> Unit = {},
     autoCacheManager: AutoOfflineCoastalCacheManager,
     offlineMapManager: OfflineMapManager,
     onOpenOfflineMapsScreen: () -> Unit,
@@ -150,16 +152,21 @@ fun MapDownloadSettingsDialog(
                         }
 
                         Button(
-                            enabled = autoCacheState.stage != AutoCacheStage.CACHING,
+                            enabled = !isProActive || autoCacheState.stage != AutoCacheStage.CACHING,
                             onClick = {
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 autoCacheManager.markFirstRunPromptSeen()
-                                autoCacheManager.ensureCoastalRegionCached(
-                                    centerLat = targetLat,
-                                    centerLon = targetLon,
-                                    isNightAmoled = isNightAmoled,
-                                    forceRetry = true
-                                )
+                                if (!isProActive) {
+                                    onDismiss()
+                                    onRequireProUpgrade("تحميل خرائط الساحل أوفلاين (30 كم)")
+                                } else {
+                                    autoCacheManager.ensureCoastalRegionCached(
+                                        centerLat = targetLat,
+                                        centerLon = targetLon,
+                                        isNightAmoled = isNightAmoled,
+                                        forceRetry = true
+                                    )
+                                }
                             },
                             contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                             modifier = Modifier
@@ -172,9 +179,10 @@ fun MapDownloadSettingsDialog(
                                 modifier = Modifier.padding(end = 8.dp)
                             )
                             Text(
-                                text = when (autoCacheState.stage) {
-                                    AutoCacheStage.CACHING -> "جارٍ التحميل (${autoCacheState.progressPercent}%)..."
-                                    AutoCacheStage.READY -> "تحديث خريطة منطقتي (30 كم) ✓"
+                                text = when {
+                                    !isProActive -> "تحميل خريطة منطقتي (30 كم) · Pro"
+                                    autoCacheState.stage == AutoCacheStage.CACHING -> "جارٍ التحميل (${autoCacheState.progressPercent}%)..."
+                                    autoCacheState.stage == AutoCacheStage.READY -> "تحديث خريطة منطقتي (30 كم) ✓"
                                     else -> "تحميل خريطة منطقتي (30 كم)"
                                 },
                                 fontWeight = FontWeight.Bold,

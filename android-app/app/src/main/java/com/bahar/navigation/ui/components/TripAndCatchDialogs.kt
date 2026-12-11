@@ -38,13 +38,29 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.ui.text.input.KeyboardType
 import com.bahar.navigation.ai.FishingScoringEngine
+import com.bahar.navigation.data.TripAccountingCalculator
 import com.bahar.navigation.data.local.CatchAbundance
 import com.bahar.navigation.data.local.FishingMethod
+import com.bahar.navigation.data.local.TripCrewRole
 import com.bahar.navigation.location.ActiveFamilySafetyTrip
 import com.bahar.navigation.location.FamilySafetyManager
 import com.bahar.navigation.location.FamilySafetyProfile
 import java.util.Calendar
+
+data class TripSetupCrewDraft(
+    val name: String,
+    val role: TripCrewRole,
+    val shares: Double,
+    val advanceAmount: Double = 0.0,
+    val deductAdvance: Boolean = true
+)
 
 private enum class ReturnDurationPreset(val labelAr: String, val hours: Int) {
     HOURS_4("بعد 4 ساعات", 4),
@@ -64,13 +80,15 @@ fun TripSetupDialog(
     activeSafetyTrip: ActiveFamilySafetyTrip = ActiveFamilySafetyTrip(),
     defaultDestinationHint: String = "",
     onOpenFamilySettings: () -> Unit = {},
+    onOpenActiveAccounting: (() -> Unit)? = null,
     onStartTrip: (
         species: String,
         method: FishingMethod,
         alsoStartTrack: Boolean,
         notifyFamily: Boolean,
         destination: String,
-        expectedReturnMs: Long
+        expectedReturnMs: Long,
+        crewDrafts: List<TripSetupCrewDraft>
     ) -> Unit,
     onArrivedSafely: () -> Unit = {},
     onEndTrip: () -> Unit,
@@ -104,6 +122,16 @@ fun TripSetupDialog(
     }
     var customHour by remember { mutableIntStateOf(defaultCustomCal.get(Calendar.HOUR_OF_DAY)) }
     var customMinute by remember { mutableIntStateOf(defaultCustomCal.get(Calendar.MINUTE)) }
+
+    var showCrewLedgerSection by remember { mutableStateOf(false) }
+    var boatSharesText by remember { mutableStateOf("1") }
+    var captainNameText by remember { mutableStateOf("الناخوذة") }
+    var captainSharesText by remember { mutableStateOf("1.5") }
+    var sailorDrafts by remember { mutableStateOf<List<TripSetupCrewDraft>>(emptyList()) }
+    var newSailorName by remember { mutableStateOf("") }
+    var newSailorShares by remember { mutableStateOf("1") }
+    var newSailorAdvance by remember { mutableStateOf("") }
+    var newSailorDeduct by remember { mutableStateOf(true) }
 
     fun computeExpectedReturnMs(): Long {
         val cal = Calendar.getInstance()
@@ -196,6 +224,192 @@ fun TripSetupDialog(
                             text = "تشغيل تسجيل مسار الرحلة وتغطية الشبكة تلقائياً",
                             style = MaterialTheme.typography.bodySmall
                         )
+                    }
+                }
+
+                HorizontalDivider()
+
+                // Crew & Shares Section for Trip Accounting
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "الطاقم والأسهم (دفتر الحساب)",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "القارب (${boatSharesText.ifBlank { "1" }}) · الناخوذة (${captainSharesText.ifBlank { "1.5" }}) · البحّارة (${sailorDrafts.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(
+                                onClick = { showCrewLedgerSection = !showCrewLedgerSection }
+                            ) {
+                                Text(
+                                    text = if (showCrewLedgerSection) "إخفاء" else "تحديد الطاقم",
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (onOpenActiveAccounting != null) {
+                            OutlinedButton(
+                                onClick = {
+                                    onDismiss()
+                                    onOpenActiveAccounting()
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("فتح دفتر حساب هذه الرحلة", fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        if (showCrewLedgerSection) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = boatSharesText,
+                                    onValueChange = { boatSharesText = it },
+                                    label = { Text("سهم القارب") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = captainSharesText,
+                                    onValueChange = { captainSharesText = it },
+                                    label = { Text("سهم الناخوذة") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            OutlinedTextField(
+                                value = captainNameText,
+                                onValueChange = { captainNameText = it },
+                                label = { Text("اسم الناخوذة") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            OutlinedTextField(
+                                value = newSailorName,
+                                onValueChange = { newSailorName = it },
+                                label = { Text("اسم البحّار (لإضافته)") },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth()
+                            )
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedTextField(
+                                    value = newSailorShares,
+                                    onValueChange = { newSailorShares = it },
+                                    label = { Text("سهم البحّار") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                OutlinedTextField(
+                                    value = newSailorAdvance,
+                                    onValueChange = { newSailorAdvance = it },
+                                    label = { Text("السلفة") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = if (newSailorDeduct) "خصم السلفة من حساب هذه الرحلة" else "ترك السلفة",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = newSailorDeduct,
+                                    onCheckedChange = { newSailorDeduct = it }
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    val cleanName = newSailorName.trim()
+                                    if (cleanName.isNotEmpty()) {
+                                        val sh = (parseArabicFriendlyDouble(newSailorShares) ?: 1.0).coerceAtLeast(0.0)
+                                        val adv = (parseArabicFriendlyDouble(newSailorAdvance) ?: 0.0).coerceAtLeast(0.0)
+                                        sailorDrafts = sailorDrafts + TripSetupCrewDraft(
+                                            name = cleanName,
+                                            role = TripCrewRole.SAILOR,
+                                            shares = sh,
+                                            advanceAmount = adv,
+                                            deductAdvance = newSailorDeduct
+                                        )
+                                        newSailorName = ""
+                                        newSailorShares = "1"
+                                        newSailorAdvance = ""
+                                        newSailorDeduct = true
+                                    }
+                                },
+                                enabled = newSailorName.trim().isNotEmpty(),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("+ إضافة بحّار للرحلة", fontWeight = FontWeight.Bold)
+                            }
+
+                            sailorDrafts.forEachIndexed { index, draft ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${draft.name} (${TripAccountingCalculator.formatShares(draft.shares)} سهم" +
+                                            (if (draft.advanceAmount > 0.0) " · سلفة ${TripAccountingCalculator.formatMoney(draft.advanceAmount)}" else "") +
+                                            ")",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(
+                                        onClick = {
+                                            sailorDrafts = sailorDrafts.filterIndexed { idx, _ -> idx != index }
+                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Delete,
+                                            contentDescription = "حذف البحّار",
+                                            tint = MaterialTheme.colorScheme.error
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -351,13 +565,33 @@ fun TripSetupDialog(
                     } else {
                         selectedChip
                     }
+                    val boatShare = (parseArabicFriendlyDouble(boatSharesText) ?: 1.0).coerceAtLeast(0.0)
+                    val captainShare = (parseArabicFriendlyDouble(captainSharesText) ?: 1.5).coerceAtLeast(0.0)
+                    val allCrewDrafts = buildList {
+                        add(
+                            TripSetupCrewDraft(
+                                name = "القارب",
+                                role = TripCrewRole.BOAT,
+                                shares = boatShare
+                            )
+                        )
+                        add(
+                            TripSetupCrewDraft(
+                                name = captainNameText.trim().ifBlank { "الناخوذة" },
+                                role = TripCrewRole.CAPTAIN,
+                                shares = captainShare
+                            )
+                        )
+                        addAll(sailorDrafts)
+                    }
                     onStartTrip(
                         finalSpecies,
                         selectedMethod,
                         alsoRecordTrack,
                         notifyFamily,
                         destinationText.trim().ifBlank { "منطقة الصيد" },
-                        computeExpectedReturnMs()
+                        computeExpectedReturnMs(),
+                        allCrewDrafts
                     )
                 },
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),

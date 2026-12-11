@@ -51,6 +51,20 @@ class MarineConverters {
     @TypeConverter
     fun toCellularNetworkType(value: String): CellularNetworkType =
         runCatching { CellularNetworkType.valueOf(value) }.getOrDefault(CellularNetworkType.UNKNOWN)
+
+    @TypeConverter
+    fun fromTripCrewRole(value: TripCrewRole): String = value.name
+
+    @TypeConverter
+    fun toTripCrewRole(value: String): TripCrewRole =
+        runCatching { TripCrewRole.valueOf(value) }.getOrDefault(TripCrewRole.SAILOR)
+
+    @TypeConverter
+    fun fromTripExpenseCategory(value: TripExpenseCategory): String = value.name
+
+    @TypeConverter
+    fun toTripExpenseCategory(value: String): TripExpenseCategory =
+        runCatching { TripExpenseCategory.valueOf(value) }.getOrDefault(TripExpenseCategory.OTHER)
 }
 
 @Database(
@@ -61,9 +75,13 @@ class MarineConverters {
         TrackPointEntity::class,
         FishingLogEntity::class,
         SignalSpotEntity::class,
-        BreadcrumbPointEntity::class
+        BreadcrumbPointEntity::class,
+        TripAccountingEntity::class,
+        TripCrewEntity::class,
+        TripExpenseEntity::class,
+        TripCatchEntity::class
     ],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 @TypeConverters(MarineConverters::class)
@@ -74,6 +92,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun fishingLogDao(): FishingLogDao
     abstract fun signalSpotDao(): SignalSpotDao
     abstract fun breadcrumbDao(): BreadcrumbDao
+    abstract fun tripAccountingDao(): TripAccountingDao
 
     companion object {
         @Volatile
@@ -154,6 +173,83 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_7_8 = object : Migration(7, 8) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trip_accounting` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `linkedTripKey` TEXT NOT NULL,
+                        `trackId` INTEGER,
+                        `fishingLogId` INTEGER,
+                        `tripTitle` TEXT NOT NULL,
+                        `notes` TEXT NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        `updatedAtMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_trip_accounting_linkedTripKey` ON `trip_accounting` (`linkedTripKey`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trip_crew` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `accountingId` INTEGER NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `role` TEXT NOT NULL,
+                        `shares` REAL NOT NULL,
+                        `advanceAmount` REAL NOT NULL,
+                        `deductAdvance` INTEGER NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        FOREIGN KEY(`accountingId`) REFERENCES `trip_accounting`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_trip_crew_accountingId` ON `trip_crew` (`accountingId`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trip_expenses` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `accountingId` INTEGER NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `amount` REAL NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        FOREIGN KEY(`accountingId`) REFERENCES `trip_accounting`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_trip_expenses_accountingId` ON `trip_expenses` (`accountingId`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `trip_catches` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `accountingId` INTEGER NOT NULL,
+                        `fishName` TEXT NOT NULL,
+                        `quantityOrWeight` REAL NOT NULL,
+                        `unitLabel` TEXT NOT NULL,
+                        `unitPrice` REAL NOT NULL,
+                        `totalPrice` REAL NOT NULL,
+                        `createdAtMs` INTEGER NOT NULL,
+                        FOREIGN KEY(`accountingId`) REFERENCES `trip_accounting`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_trip_catches_accountingId` ON `trip_catches` (`accountingId`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -161,7 +257,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "bahar_offline_nav.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

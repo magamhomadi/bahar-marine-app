@@ -143,3 +143,179 @@ class OfflineGpsEngine(private val context: Context) {
         }
     }
 }
+
+/**
+ * Weighted 3-point GPS smoother (20% oldest / 30% middle / 50% newest) with:
+ * - Rejection of poor accuracy fixes (> 50m)
+ * - Rejection of physically impossible short-interval jumps (> 85 km/h within < 10s),
+ *   without blocking legitimate long-distance moves after screen-off or GPS outage (>= 10s)
+ * - Stationary anti-jitter lock when speed < 0.8 km/h and displacement < 2.5m
+ */
+class MarineLocationSmoother {
+
+    private val recentValidPoints = ArrayDeque<MarineLocationFix>(3)
+    private var lastAcceptedRawFix: MarineLocationFix? = null
+    private var lastOutputFix: MarineLocationFix? = null
+    private var consecutiveRejectedJumps: Int = 0
+
+    @Synchronized
+    fun reset() {
+        recentValidPoints.clear()
+        lastAcceptedRawFix = null
+        lastOutputFix = null
+        consecutiveRejectedJumps = 0
+    }
+
+    @Synchronized
+    fun filterAndSmooth(rawFix: MarineLocationFix): MarineLocationFix? {
+        if ((rawFix.latitude == 0.0 && rawFix.longitude == 0.0) ||
+            rawFix.latitude.isNaN() || rawFix.longitude.isNaN() ||
+            rawFix.latitude.isInfinite() || rawFix.longitude.isInfinite()
+        ) {
+            return null
+        }
+
+        // Ignore poor readings (> 50m accuracy)
+        if (rawFix.accuracyMeters > MAX_ACCURACY_METERS) {
+            return null
+        }
+
+        val nowMs = System.currentTimeMillis()
+        val normalizedTimeMs = if (rawFix.timestampMs > 0L) rawFix.timestampMs else nowMs
+        if (rawFix.providerSource == "GPS_LAST_KNOWN" &&
+            lastAcceptedRawFix != null
+        ) {
+            return lastOutputFix
+        }
+        val normalizedFix = if (normalizedTimeMs != rawFix.timestampMs) {
+            rawFix.copy(timestampMs = normalizedTimeMs)
+        } else {
+            rawFix
+        }
+
+        val prevRaw = lastAcceptedRawFix
+        if (prevRaw != null) {
+            val dtMs = normalizedFix.timestampMs - prevRaw.timestampMs
+            val rawDistMeters = OfflineGpsEngine.distanceMeters(
+                prevRaw.latitude,
+                prevRaw.longitude,
+                normalizedFix.latitude,
+                normalizedFix.longitude
+            )
+
+            // Deduplicate identical dual-provider (Hardware + Fused) emissions at the same timestamp
+            if (dtMs <= 0L && rawDistMeters < 0.35 && prevRaw.providerSource != "GPS_LAST_KNOWN") {
+                return lastOutputFix
+            }
+
+            // Replace stale last-known seed cleanly when real live GPS arrives
+            if (prevRaw.providerSource == "GPS_LAST_KNOWN" &&
+                normalizedFix.providerSource != "GPS_LAST_KNOWN"
+            ) {
+                recentValidPoints.clear()
+                consecutiveRejectedJumps = 0
+            } else if (dtMs in 1L until SHORT_JUMP_WINDOW_MS) {
+                // Reject physically impossible short-interval jumps (> 85 km/h within < 10s)
+                val dtSeconds = (dtMs / 1000.0).coerceAtLeast(0.5)
+                val impliedSpeedKmh = (rawDistMeters / dtSeconds) * 3.6
+                if (rawDistMeters > 20.0 && impliedSpeedKmh > MAX_REALISTIC_BOAT_SPEED_KMH) {
+                    consecutiveRejectedJumps++
+                    if (consecutiveRejectedJumps < MAX_CONSECUTIVE_JUMP_REJECTIONS) {
+                        return null
+                    }
+                    // Self-recover after repeated consistent fixes so tracking never freezes
+                    recentValidPoints.clear()
+                    consecutiveRejectedJumps = 0
+                } else {
+                    consecutiveRejectedJumps = 0
+                }
+            } else if (dtMs >= SHORT_JUMP_WINDOW_MS) {
+                // Never reject long distances after signal gap or screen-off period (>= 10s)
+                consecutiveRejectedJumps = 0
+                if (rawDistMeters > OUTAGE_WINDOW_RESET_METERS) {
+                    recentValidPoints.clear()
+                }
+            } else {
+                // Out-of-order stale timestamp (< -2s) from another provider
+                if (dtMs < -2_000L) {
+                    return null
+                }
+                consecutiveRejectedJumps = 0
+            }
+        }
+
+        // Stationary deadband: speed < 0.8 km/h and position change < 2.5 meters -> lock arrow cleanly
+        val currentAnchor = lastOutputFix
+        val speedKmh = normalizedFix.speedKnots * KNOTS_TO_KMH
+        if (currentAnchor != null) {
+            val moveFromAnchorMeters = OfflineGpsEngine.distanceMeters(
+                currentAnchor.latitude,
+                currentAnchor.longitude,
+                normalizedFix.latitude,
+                normalizedFix.longitude
+            )
+            if (speedKmh < STATIONARY_SPEED_KMH && moveFromAnchorMeters < STATIONARY_DISTANCE_METERS) {
+                lastAcceptedRawFix = normalizedFix
+                val lockedFix = currentAnchor.copy(
+                    speedKnots = normalizedFix.speedKnots,
+                    accuracyMeters = normalizedFix.accuracyMeters,
+                    providerSource = normalizedFix.providerSource,
+                    timestampMs = normalizedFix.timestampMs
+                )
+                lastOutputFix = lockedFix
+                return lockedFix
+            }
+        }
+
+        if (recentValidPoints.size >= 3) {
+            recentValidPoints.removeFirst()
+        }
+        recentValidPoints.addLast(normalizedFix)
+
+        val (smoothedLat, smoothedLon) = computeWeightedPosition(recentValidPoints)
+        val smoothedFix = normalizedFix.copy(
+            latitude = smoothedLat,
+            longitude = smoothedLon
+        )
+
+        lastAcceptedRawFix = normalizedFix
+        lastOutputFix = smoothedFix
+        return smoothedFix
+    }
+
+    companion object {
+        const val MAX_ACCURACY_METERS = 50f
+        const val MAX_REALISTIC_BOAT_SPEED_KMH = 85.0
+        const val SHORT_JUMP_WINDOW_MS = 10_000L
+        const val STATIONARY_SPEED_KMH = 0.8
+        const val STATIONARY_DISTANCE_METERS = 2.5
+        private const val KNOTS_TO_KMH = 1.852
+        private const val OUTAGE_WINDOW_RESET_METERS = 250.0
+        private const val MAX_CONSECUTIVE_JUMP_REJECTIONS = 3
+
+        /**
+         * Weighted smoothing across the last 3 valid fixes:
+         * 20% oldest, 30% middle, 50% newest.
+         */
+        fun computeWeightedPosition(points: Collection<MarineLocationFix>): Pair<Double, Double> {
+            val list = points.toList()
+            return when (list.size) {
+                0 -> 0.0 to 0.0
+                1 -> list[0].latitude to list[0].longitude
+                2 -> {
+                    val lat = list[0].latitude * 0.375 + list[1].latitude * 0.625
+                    val lon = list[0].longitude * 0.375 + list[1].longitude * 0.625
+                    lat to lon
+                }
+                else -> {
+                    val oldest = list[list.size - 3]
+                    val middle = list[list.size - 2]
+                    val newest = list[list.size - 1]
+                    val lat = oldest.latitude * 0.20 + middle.latitude * 0.30 + newest.latitude * 0.50
+                    val lon = oldest.longitude * 0.20 + middle.longitude * 0.30 + newest.longitude * 0.50
+                    lat to lon
+                }
+            }
+        }
+    }
+}

@@ -12,4 +12,10 @@
     <files-path
         name="internal_apk_updates"
         path="updates/" />
+    <external-path
+        name="public_downloads"
+        path="Download/" />
+    <external-files-path
+        name="app_external_downloads"
+        path="Download/" />
 </paths>

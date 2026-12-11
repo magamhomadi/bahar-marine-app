@@ -58,6 +58,8 @@ fun OfflineMapsScreen(
     currentLon: Double,
     hasRealGpsFix: Boolean,
     isNightAmoled: Boolean,
+    isProActive: Boolean = true,
+    onRequireProUpgrade: (String) -> Unit = {},
     onOpenMapTab: () -> Unit
 ) {
     val regions by offlineMapManager.regions.collectAsState()
@@ -143,17 +145,20 @@ fun OfflineMapsScreen(
                             modifier = Modifier.weight(1f)
                         )
                         Text(
-                            text = when (autoCacheState.stage) {
-                                AutoCacheStage.READY -> "محفوظة ✓"
-                                AutoCacheStage.CACHING -> "${autoCacheState.progressPercent}%"
-                                AutoCacheStage.ERROR -> "لم يكتمل"
-                                AutoCacheStage.IDLE -> if (tileCacheMb >= 0.1f) "كاش متاح" else "غير محفوظة"
+                            text = when {
+                                !isProActive -> "باقة Pro"
+                                autoCacheState.stage == AutoCacheStage.READY -> "محفوظة ✓"
+                                autoCacheState.stage == AutoCacheStage.CACHING -> "${autoCacheState.progressPercent}%"
+                                autoCacheState.stage == AutoCacheStage.ERROR -> "لم يكتمل"
+                                autoCacheState.stage == AutoCacheStage.IDLE -> if (tileCacheMb >= 0.1f) "كاش متاح" else "غير محفوظة"
+                                else -> "غير محفوظة"
                             },
                             fontWeight = FontWeight.Bold,
                             style = MaterialTheme.typography.labelLarge,
-                            color = when (autoCacheState.stage) {
-                                AutoCacheStage.READY -> MaterialTheme.colorScheme.primary
-                                AutoCacheStage.ERROR -> MaterialTheme.colorScheme.error
+                            color = when {
+                                !isProActive -> MaterialTheme.colorScheme.secondary
+                                autoCacheState.stage == AutoCacheStage.READY -> MaterialTheme.colorScheme.primary
+                                autoCacheState.stage == AutoCacheStage.ERROR -> MaterialTheme.colorScheme.error
                                 else -> MaterialTheme.colorScheme.onSurfaceVariant
                             }
                         )
@@ -267,16 +272,20 @@ fun OfflineMapsScreen(
                     }
 
                     Button(
-                        enabled = autoCacheState.stage != AutoCacheStage.CACHING,
+                        enabled = !isProActive || autoCacheState.stage != AutoCacheStage.CACHING,
                         onClick = {
                             haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            offlineMapManager.setActiveChart(null)
-                            autoCacheManager.ensureCoastalRegionCached(
-                                centerLat = currentLat,
-                                centerLon = currentLon,
-                                isNightAmoled = isNightAmoled,
-                                forceRetry = true
-                            )
+                            if (!isProActive) {
+                                onRequireProUpgrade("تحميل خرائط الساحل أوفلاين (30 كم)")
+                            } else {
+                                offlineMapManager.setActiveChart(null)
+                                autoCacheManager.ensureCoastalRegionCached(
+                                    centerLat = currentLat,
+                                    centerLon = currentLon,
+                                    isNightAmoled = isNightAmoled,
+                                    forceRetry = true
+                                )
+                            }
                         },
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
                         modifier = Modifier
@@ -284,10 +293,10 @@ fun OfflineMapsScreen(
                             .defaultMinSize(minHeight = 48.dp)
                     ) {
                         Text(
-                            text = if (autoCacheState.stage == AutoCacheStage.CACHING) {
-                                "جارٍ التحميل (${autoCacheState.progressPercent}%)..."
-                            } else {
-                                "تحميل خريطة منطقتي (30 كم)"
+                            text = when {
+                                !isProActive -> "تحميل خريطة منطقتي (30 كم) · Pro"
+                                autoCacheState.stage == AutoCacheStage.CACHING -> "جارٍ التحميل (${autoCacheState.progressPercent}%)..."
+                                else -> "تحميل خريطة منطقتي (30 كم)"
                             },
                             fontWeight = FontWeight.Bold,
                             maxLines = 2,

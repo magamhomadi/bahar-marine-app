@@ -9,13 +9,13 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: 'App Version Name (e.g., 1.5.0)'
+        description: 'App Version Name (e.g., 1.7.3)'
         required: false
-        default: '1.5.0'
+        default: '1.7.3'
       version_code:
         description: 'Numeric Version Code'
         required: false
-        default: '16'
+        default: '19'
 
 permissions:
   contents: write
@@ -91,8 +91,8 @@ jobs:
           SUPPORT_WHATSAPP_PHONE: ${{ secrets.SUPPORT_WHATSAPP_PHONE || '966500000000' }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
         run: |
-          VERSION_NAME="${{ github.event.inputs.version_name || '1.5.0' }}"
-          VERSION_CODE="${{ github.event.inputs.version_code || '16' }}"
+          VERSION_NAME="${{ github.event.inputs.version_name || '1.7.3' }}"
+          VERSION_CODE="${{ github.event.inputs.version_code || '19' }}"
           ./gradlew assembleRelease \
             -PVERSION_NAME="$VERSION_NAME" \
             -PVERSION_CODE="$VERSION_CODE" \
@@ -120,8 +120,8 @@ jobs:
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
-          tag_name: v${{ github.event.inputs.version_name || '1.5.0' }}-b${{ github.run_number }}
-          name: Bahar Marine v${{ github.event.inputs.version_name || '1.5.0' }} (#${{ github.run_number }})
+          tag_name: v${{ github.event.inputs.version_name || '1.7.3' }}-b${{ github.run_number }}
+          name: Bahar Marine v${{ github.event.inputs.version_name || '1.7.3' }} (#${{ github.run_number }})
           files: android-app/app/build/outputs/apk/release/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

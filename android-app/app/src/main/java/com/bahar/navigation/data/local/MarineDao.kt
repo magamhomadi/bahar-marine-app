@@ -152,3 +152,82 @@ interface BreadcrumbDao {
     suspend fun deleteOlderThan(cutoffMs: Long): Int
 }
 
+@Dao
+interface TripAccountingDao {
+    @Query("SELECT * FROM trip_accounting ORDER BY updatedAtMs DESC")
+    fun observeAllAccountings(): Flow<List<TripAccountingEntity>>
+
+    @Query("SELECT * FROM trip_crew ORDER BY createdAtMs ASC, id ASC")
+    fun observeAllCrew(): Flow<List<TripCrewEntity>>
+
+    @Query("SELECT * FROM trip_expenses ORDER BY createdAtMs DESC, id DESC")
+    fun observeAllExpenses(): Flow<List<TripExpenseEntity>>
+
+    @Query("SELECT * FROM trip_catches ORDER BY createdAtMs DESC, id DESC")
+    fun observeAllCatches(): Flow<List<TripCatchEntity>>
+
+    @Query("SELECT * FROM trip_accounting WHERE id = :id LIMIT 1")
+    fun observeAccountingById(id: Long): Flow<TripAccountingEntity?>
+
+    @Query("SELECT * FROM trip_accounting WHERE id = :id LIMIT 1")
+    suspend fun getAccountingById(id: Long): TripAccountingEntity?
+
+    @Query("SELECT * FROM trip_accounting WHERE linkedTripKey = :linkedTripKey ORDER BY updatedAtMs DESC LIMIT 1")
+    suspend fun getByLinkedTripKey(linkedTripKey: String): TripAccountingEntity?
+
+    @Query("SELECT * FROM trip_crew WHERE accountingId = :accountingId ORDER BY createdAtMs ASC, id ASC")
+    fun observeCrewForAccounting(accountingId: Long): Flow<List<TripCrewEntity>>
+
+    @Query("SELECT * FROM trip_crew WHERE accountingId = :accountingId ORDER BY createdAtMs ASC, id ASC")
+    suspend fun getCrewForAccounting(accountingId: Long): List<TripCrewEntity>
+
+    @Query("SELECT * FROM trip_expenses WHERE accountingId = :accountingId ORDER BY createdAtMs DESC, id DESC")
+    fun observeExpensesForAccounting(accountingId: Long): Flow<List<TripExpenseEntity>>
+
+    @Query("SELECT * FROM trip_catches WHERE accountingId = :accountingId ORDER BY createdAtMs DESC, id DESC")
+    fun observeCatchesForAccounting(accountingId: Long): Flow<List<TripCatchEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAccounting(item: TripAccountingEntity): Long
+
+    @Update
+    suspend fun updateAccounting(item: TripAccountingEntity)
+
+    @Query("UPDATE trip_accounting SET updatedAtMs = :nowMs WHERE id = :accountingId")
+    suspend fun touchUpdated(accountingId: Long, nowMs: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM trip_accounting WHERE id = :id")
+    suspend fun deleteAccountingById(id: Long)
+
+    @Query("DELETE FROM trip_accounting WHERE linkedTripKey = :linkedTripKey")
+    suspend fun deleteByLinkedTripKey(linkedTripKey: String)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCrew(member: TripCrewEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCrewList(members: List<TripCrewEntity>)
+
+    @Update
+    suspend fun updateCrew(member: TripCrewEntity)
+
+    @Delete
+    suspend fun deleteCrew(member: TripCrewEntity)
+
+    @Query("DELETE FROM trip_crew WHERE accountingId = :accountingId")
+    suspend fun deleteCrewForAccounting(accountingId: Long)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertExpense(expense: TripExpenseEntity): Long
+
+    @Delete
+    suspend fun deleteExpense(expense: TripExpenseEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCatch(item: TripCatchEntity): Long
+
+    @Delete
+    suspend fun deleteCatch(item: TripCatchEntity)
+}
+
+

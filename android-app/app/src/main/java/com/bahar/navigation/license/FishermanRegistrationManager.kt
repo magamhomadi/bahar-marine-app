@@ -312,7 +312,12 @@ class FishermanRegistrationManager(context: Context) {
             deviceId: String
         ): Result<Unit> {
             return runCatching {
-                val waDigits = BuildConfig.SUPPORT_WHATSAPP_PHONE.replace(Regex("[^0-9]"), "")
+                val rawWa = BuildConfig.SUPPORT_WHATSAPP_PHONE.trim()
+                val waDigits = if (rawWa.contains('X', ignoreCase = true)) {
+                    rawWa.replace(Regex("[^0-9Xx]"), "")
+                } else {
+                    rawWa.replace(Regex("[^0-9]"), "")
+                }
                 val message = buildWhatsAppRequestMessage(name, phone, deviceId)
                 val encoded = Uri.encode(message)
                 val url = if (waDigits.length >= 7) {

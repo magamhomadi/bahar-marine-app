@@ -306,7 +306,13 @@ fun MapLibreScreen(
     onToggleTrackRecording: () -> Unit = {},
     onOpenShareExport: () -> Unit = {},
     onToggleOrientation: () -> Unit = {},
-    onOpenSaveOptions: () -> Unit = {}
+    onOpenSaveOptions: () -> Unit = {},
+    canDownloadCoastalOfflineMaps: Boolean = true,
+    subscriptionExpiryDaysRemaining: Int? = null,
+    onRenewSubscription: () -> Unit = {},
+    onDismissExpiryReminder: () -> Unit = {},
+    needsBatteryOptimizationExemption: Boolean = false,
+    onRequestBatteryOptimizationExemption: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -579,8 +585,16 @@ fun MapLibreScreen(
         }
     }
 
-    // Trigger OfflineManager 35km cache ONLY after style loaded AND genuine GPS fix exists
-    LaunchedEffect(styleLoaded, currentFix?.latitude, currentFix?.longitude, isNightAmoled, validActiveChartFile?.absolutePath) {
+    // Trigger OfflineManager 35km cache ONLY for Pro users after style loaded AND genuine GPS fix exists
+    LaunchedEffect(
+        canDownloadCoastalOfflineMaps,
+        styleLoaded,
+        currentFix?.latitude,
+        currentFix?.longitude,
+        isNightAmoled,
+        validActiveChartFile?.absolutePath
+    ) {
+        if (!canDownloadCoastalOfflineMaps) return@LaunchedEffect
         val fix = currentFix ?: return@LaunchedEffect
         if (!styleLoaded || validActiveChartFile != null) return@LaunchedEffect
         if (fix.latitude == 0.0 && fix.longitude == 0.0) return@LaunchedEffect
@@ -1752,7 +1766,11 @@ fun MapLibreScreen(
                                     TextButton(
                                         onClick = {
                                             if (autoCacheState.stage == AutoCacheStage.ERROR && mapLoadPhase != MapLoadPhase.NETWORK_ERROR) {
-                                                autoCacheManager.retryLastDownload()
+                                                if (canDownloadCoastalOfflineMaps) {
+                                                    autoCacheManager.retryLastDownload()
+                                                } else {
+                                                    onRenewSubscription()
+                                                }
                                             } else {
                                                 mapErrorDetail = null
                                                 styleAttemptNonce += 1
@@ -1903,6 +1921,70 @@ fun MapLibreScreen(
                 }
             }
 
+            if (subscriptionExpiryDaysRemaining != null) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        Color(0xFFF59E0B).copy(alpha = 0.6f)
+                    ),
+                    tonalElevation = 2.dp,
+                    shadowElevation = 3.dp,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (subscriptionExpiryDaysRemaining <= 1) {
+                                "ينتهي اشتراك Pro خلال أقل من يوم — جدد قبل الإبحار"
+                            } else {
+                                "يتبقى $subscriptionExpiryDaysRemaining أيام على انتهاء اشتراك Pro"
+                            },
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 2,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 6.dp)
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            TextButton(
+                                onClick = onRenewSubscription,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.defaultMinSize(minHeight = 32.dp)
+                            ) {
+                                Text(
+                                    text = "تجديد",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFFB45309)
+                                )
+                            }
+                            IconButton(
+                                onClick = onDismissExpiryReminder,
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "إخفاء التذكير",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             if (isRulerActive) {
                 MapRulerTopBanner(
                     points = rulerPoints,
@@ -2036,6 +2118,25 @@ fun MapLibreScreen(
                                     fontFamily = FontFamily.Monospace,
                                     style = MaterialTheme.typography.labelLarge,
                                     fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+
+                        if (needsBatteryOptimizationExemption) {
+                            OutlinedButton(
+                                onClick = onRequestBatteryOptimizationExemption,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.65f)),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .defaultMinSize(minHeight = 36.dp)
+                            ) {
+                                Text(
+                                    text = "استثناء البطارية لاستمرار تتبع السهم عند إطفاء الشاشة",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -3959,6 +4060,7 @@ private class BoatArrowMotionState {
     private var renderedLat = 0.0
     private var renderedLon = 0.0
     private var renderedBearing = 0f
+    private var lastMotionUpdateWallMs = 0L
     private var animator: ValueAnimator? = null
 
     fun snapTo(lat: Double, lon: Double, bearingDeg: Float) {
@@ -3969,6 +4071,7 @@ private class BoatArrowMotionState {
         renderedLat = lat
         renderedLon = lon
         renderedBearing = ((bearingDeg % 360f) + 360f) % 360f
+        lastMotionUpdateWallMs = System.currentTimeMillis()
     }
 
     fun animateToward(
@@ -3978,29 +4081,25 @@ private class BoatArrowMotionState {
         targetHeadingDeg: Float,
         onFrame: (lat: Double, lon: Double, bearingDeg: Float) -> Unit
     ) {
+        val nowWallMs = System.currentTimeMillis()
         val normHeading = ((targetHeadingDeg % 360f) + 360f) % 360f
-        if (!hasInitialized) {
+        if (!hasInitialized || (lastMotionUpdateWallMs > 0L && nowWallMs - lastMotionUpdateWallMs > 4_500L)) {
             snapTo(rawLat, rawLon, normHeading)
             onFrame(renderedLat, renderedLon, renderedBearing)
             return
         }
+        lastMotionUpdateWallMs = nowWallMs
 
         val speedKmh = speedKnots * 1.852
         val distToRawMeters = OfflineGpsEngine.distanceMeters(smoothedLat, smoothedLon, rawLat, rawLon)
 
-        // Deadband: If speed < 0.8 km/h and location change < 3 meters,
-        // lock the arrow firmly in place to suppress natural GPS jitter (+-3m) when stationary or anchored.
-        val isStationaryDeadband = speedKmh < 0.8 && distToRawMeters < 3.0
+        // Deadband: If speed < 0.8 km/h and location change < 2.5 meters,
+        // lock the arrow firmly in place to suppress natural GPS jitter when stationary or anchored.
+        val isStationaryDeadband = speedKmh < 0.8 && distToRawMeters < 2.5
 
         if (!isStationaryDeadband) {
-            if (distToRawMeters > 150.0) {
-                // Large displacement (e.g. initial GPS fix or relocation) -> snap immediately
-                smoothedLat = rawLat
-                smoothedLon = rawLon
-            } else {
-                smoothedLat = rawLat
-                smoothedLon = rawLon
-            }
+            smoothedLat = rawLat
+            smoothedLon = rawLon
         }
 
         val startLat = renderedLat
@@ -4038,7 +4137,14 @@ private class BoatArrowMotionState {
             return
         }
 
-        // When moving (> 3 meters or active motion), glide smoothly via ValueAnimator (LinearInterpolator, 900ms)
+        // If returning from a larger displacement (> 150m), snap immediately without cross-map teleport animation
+        if (posDistM > 150.0) {
+            snapTo(endLat, endLon, normHeading)
+            onFrame(renderedLat, renderedLon, renderedBearing)
+            return
+        }
+
+        // When moving (> 2.5 meters or active motion), glide smoothly via ValueAnimator (LinearInterpolator, 900ms)
         if (posDistM < 0.15 && abs(deltaBearing) < 0.8f) {
             return
         }

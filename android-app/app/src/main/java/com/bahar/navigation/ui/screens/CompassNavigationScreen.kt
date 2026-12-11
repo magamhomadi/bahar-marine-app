@@ -66,7 +66,9 @@ fun CompassNavigationScreen(
     onTogglePowerSaveNightMode: (Boolean) -> Unit = {},
     onResetTrip: () -> Unit = {},
     onNavigateToPort: () -> Unit,
-    onSwitchToMap: () -> Unit
+    onSwitchToMap: () -> Unit,
+    needsBatteryOptimizationExemption: Boolean = false,
+    onRequestBatteryOptimizationExemption: () -> Unit = {}
 ) {
     val haptic = LocalHapticFeedback.current
     val boatHeadingDeg = MarineCompassEngine.resolveBoatHeadingDeg(
@@ -331,6 +333,20 @@ fun CompassNavigationScreen(
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold
                 )
+            }
+
+            if (targetWaypoint != null && needsBatteryOptimizationExemption) {
+                OutlinedButton(
+                    onClick = onRequestBatteryOptimizationExemption,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.tertiary.copy(alpha = 0.7f)),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                ) {
+                    Text(
+                        text = "استثناء البطارية لاستمرار التتبع عند إطفاء الشاشة",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
             }
 
             if (compassReading.needsCalibration) {

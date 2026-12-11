@@ -149,4 +149,102 @@ data class BreadcrumbPointEntity(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+enum class TripCrewRole(val labelAr: String, val defaultShares: Double) {
+    BOAT("القارب", 1.0),
+    CAPTAIN("الناخوذة", 1.5),
+    SAILOR("بحّار", 1.0)
+}
+
+enum class TripExpenseCategory(val labelAr: String) {
+    ICE("ثلج"),
+    FUEL("بترول"),
+    OIL("زيت"),
+    BAIT("طعم"),
+    PROVISIONS("مؤونة"),
+    OTHER("أخرى")
+}
+
+@Entity(
+    tableName = "trip_accounting",
+    indices = [Index(value = ["linkedTripKey"])]
+)
+data class TripAccountingEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val linkedTripKey: String = "",
+    val trackId: Long? = null,
+    val fishingLogId: Long? = null,
+    val tripTitle: String,
+    val notes: String = "",
+    val createdAtMs: Long = System.currentTimeMillis(),
+    val updatedAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "trip_crew",
+    foreignKeys = [
+        ForeignKey(
+            entity = TripAccountingEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountingId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountingId"])]
+)
+data class TripCrewEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountingId: Long,
+    val name: String,
+    val role: TripCrewRole,
+    val shares: Double = 1.0,
+    val advanceAmount: Double = 0.0,
+    val deductAdvance: Boolean = true,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "trip_expenses",
+    foreignKeys = [
+        ForeignKey(
+            entity = TripAccountingEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountingId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountingId"])]
+)
+data class TripExpenseEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountingId: Long,
+    val category: TripExpenseCategory,
+    val title: String = "",
+    val amount: Double,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+@Entity(
+    tableName = "trip_catches",
+    foreignKeys = [
+        ForeignKey(
+            entity = TripAccountingEntity::class,
+            parentColumns = ["id"],
+            childColumns = ["accountingId"],
+            onDelete = ForeignKey.CASCADE
+        )
+    ],
+    indices = [Index(value = ["accountingId"])]
+)
+data class TripCatchEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val accountingId: Long,
+    val fishName: String,
+    val quantityOrWeight: Double,
+    val unitLabel: String = "كجم",
+    val unitPrice: Double,
+    val totalPrice: Double,
+    val createdAtMs: Long = System.currentTimeMillis()
+)
+
+
 
