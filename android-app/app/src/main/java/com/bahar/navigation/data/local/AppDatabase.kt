@@ -60,9 +60,10 @@ class MarineConverters {
         TrackEntity::class,
         TrackPointEntity::class,
         FishingLogEntity::class,
-        SignalSpotEntity::class
+        SignalSpotEntity::class,
+        BreadcrumbPointEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(MarineConverters::class)
@@ -72,6 +73,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun trackDao(): TrackDao
     abstract fun fishingLogDao(): FishingLogDao
     abstract fun signalSpotDao(): SignalSpotDao
+    abstract fun breadcrumbDao(): BreadcrumbDao
 
     companion object {
         @Volatile
@@ -132,6 +134,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `breadcrumb_points` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `latitude` REAL NOT NULL,
+                        `longitude` REAL NOT NULL,
+                        `speedKnots` REAL NOT NULL,
+                        `bearingDeg` REAL NOT NULL,
+                        `timestampMs` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_breadcrumb_points_timestampMs` ON `breadcrumb_points` (`timestampMs`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): AppDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -139,7 +161,7 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     "bahar_offline_nav.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {
                             super.onCreate(db)

@@ -133,3 +133,22 @@ interface SignalSpotDao {
     @Delete
     suspend fun delete(spot: SignalSpotEntity)
 }
+
+@Dao
+interface BreadcrumbDao {
+    @Query("SELECT * FROM breadcrumb_points ORDER BY timestampMs ASC")
+    fun observeAll(): Flow<List<BreadcrumbPointEntity>>
+
+    @Query("SELECT * FROM breadcrumb_points WHERE timestampMs >= :minTimestampMs ORDER BY timestampMs ASC")
+    fun observeRecent(minTimestampMs: Long): Flow<List<BreadcrumbPointEntity>>
+
+    @Query("SELECT * FROM breadcrumb_points ORDER BY timestampMs DESC LIMIT 1")
+    suspend fun getLatestPoint(): BreadcrumbPointEntity?
+
+    @Insert
+    suspend fun insert(point: BreadcrumbPointEntity): Long
+
+    @Query("DELETE FROM breadcrumb_points WHERE timestampMs < :cutoffMs")
+    suspend fun deleteOlderThan(cutoffMs: Long): Int
+}
+

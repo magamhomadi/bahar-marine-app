@@ -6,9 +6,9 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -46,10 +47,12 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import com.bahar.navigation.data.MoonSolunarEngine
+import androidx.compose.ui.unit.sp
 import com.bahar.navigation.data.OfflineMarineWeatherCache
 import com.bahar.navigation.location.MarineLocationFix
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private enum class GpsLampStatus {
@@ -58,10 +61,26 @@ private enum class GpsLampStatus {
     LOST_OR_WEAK_RED
 }
 
+private fun cardinalDirectionShortAr(bearingDeg: Float): String {
+    val norm = ((bearingDeg % 360f) + 360f) % 360f
+    return when {
+        norm < 22.5f || norm >= 337.5f -> "ش"
+        norm < 67.5f -> "ش.ق"
+        norm < 112.5f -> "ق"
+        norm < 157.5f -> "ج.ق"
+        norm < 202.5f -> "ج"
+        norm < 247.5f -> "ج.غ"
+        norm < 292.5f -> "غ"
+        else -> "ش.غ"
+    }
+}
+
 @Composable
 fun MarineInfoBar(
     currentFix: MarineLocationFix?,
+    boatHeadingDeg: Float = 0f,
     isGpsServiceEnabled: Boolean,
+    hasDangerHazard: Boolean = false,
     currentLonForMoon: Double,
     batteryPercent: Int,
     weatherCache: OfflineMarineWeatherCache,
@@ -70,6 +89,9 @@ fun MarineInfoBar(
     onOpenForecastDialog: () -> Unit,
     onDismissForecastDialog: () -> Unit,
     onRefreshWeather: () -> Unit,
+    onOpenCompass: () -> Unit = {},
+    leadingContent: @Composable () -> Unit = {},
+    trailingContent: @Composable () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var showKmh by remember { mutableStateOf(false) }
@@ -79,11 +101,14 @@ fun MarineInfoBar(
     val speedDisplay = currentFix?.let { fix ->
         if (showKmh) {
             val kmh = fix.speedKnots * 1.852
-            "${"%.1f".format(kmh)} كم/س"
+            String.format(Locale.US, "%.1f كم/س", kmh)
         } else {
-            "${"%.1f".format(fix.speedKnots)} عقدة"
+            String.format(Locale.US, "%.1f عقدة", fix.speedKnots)
         }
     } ?: if (showKmh) "0.0 كم/س" else "0.0 عقدة"
+
+    val normalizedHeading = (((boatHeadingDeg.roundToInt() % 360) + 360) % 360)
+    val headingDisplay = "${String.format(Locale.US, "%03d°", normalizedHeading)} ${cardinalDirectionShortAr(boatHeadingDeg)}"
 
     val gpsLampStatus = when {
         !isGpsServiceEnabled || currentFix == null || currentFix.accuracyMeters > 50f ->
@@ -94,26 +119,6 @@ fun MarineInfoBar(
             GpsLampStatus.MEDIUM_ORANGE
     }
 
-    val gpsDisplay = when {
-        !isGpsServiceEnabled -> "مغلق"
-        currentFix == null -> "مفقود"
-        else -> "±${currentFix.accuracyMeters.roundToInt()} م"
-    }
-
-    val gpsValueColor = when (gpsLampStatus) {
-        GpsLampStatus.STRONG_GREEN -> Color(0xFF16A34A)
-        GpsLampStatus.MEDIUM_ORANGE -> Color(0xFFD97706)
-        GpsLampStatus.LOST_OR_WEAK_RED -> MaterialTheme.colorScheme.error
-    }
-
-    val todayMoon = remember(currentLonForMoon, weatherCache.updatedAtEpochMs) {
-        MoonSolunarEngine.calculateForDay(
-            dayOffset = 0,
-            longitudeDeg = currentLonForMoon,
-            weatherCache = weatherCache
-        )
-    }
-
     val activeWindKnots = remember(weatherCache) { weatherCache.activeWindKnots() }
     val activeWaveMeters = remember(weatherCache) { weatherCache.activeWaveMeters() }
     val activeGustKnots = remember(weatherCache) { weatherCache.activeWindGustsKnots() }
@@ -122,103 +127,154 @@ fun MarineInfoBar(
         activeWaveMeters > 1.5 ||
         activeGustKnots > 22.0 ||
         stormSummary.has24hRedWarning
-    val windWaveDisplay = if (isWeatherHazardNow) {
-        "⚠️ ${"%.0f".format(activeWindKnots)}ع · ${"%.1f".format(activeWaveMeters)}م"
-    } else {
-        "${"%.0f".format(activeWindKnots)}ع · ${"%.1f".format(activeWaveMeters)}م"
+
+    val statusLabel: String
+    val statusValue: String
+    val statusColor: Color
+
+    when {
+        hasDangerHazard -> {
+            statusLabel = "تنبيه ملاحي"
+            statusValue = "⚠️ منطقة خطر"
+            statusColor = MaterialTheme.colorScheme.error
+        }
+        isWeatherHazardNow -> {
+            statusLabel = "حالة البحر"
+            statusValue = "⚠️ ${String.format(Locale.US, "%.0f", activeWindKnots)}ع"
+            statusColor = Color(0xFFDC2626)
+        }
+        !isGpsServiceEnabled -> {
+            statusLabel = "الاتصال"
+            statusValue = "GPS مغلق"
+            statusColor = MaterialTheme.colorScheme.error
+        }
+        currentFix == null -> {
+            statusLabel = "الاتصال"
+            statusValue = "بحث GPS"
+            statusColor = MaterialTheme.colorScheme.error
+        }
+        currentFix.accuracyMeters > 50f -> {
+            statusLabel = "GPS ضعيف"
+            statusValue = "±${currentFix.accuracyMeters.roundToInt()} م"
+            statusColor = Color(0xFFD97706)
+        }
+        else -> {
+            statusLabel = "متصل · ${String.format(Locale.US, "%.0f", activeWindKnots)}ع"
+            statusValue = "±${currentFix.accuracyMeters.roundToInt()} م"
+            statusColor = if (gpsLampStatus == GpsLampStatus.STRONG_GREEN) {
+                Color(0xFF16A34A)
+            } else {
+                Color(0xFFD97706)
+            }
+        }
     }
 
     Surface(
         modifier = modifier
             .fillMaxWidth()
             .animateContentSize(),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
-        shape = RoundedCornerShape(16.dp),
-        tonalElevation = 3.dp,
-        shadowElevation = 4.dp
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.90f),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+        ),
+        tonalElevation = 4.dp,
+        shadowElevation = 6.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 14.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            MetricChip(
-                label = "السرعة",
-                value = speedDisplay,
-                valueColor = MaterialTheme.colorScheme.primary,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    showKmh = !showKmh
-                }
-            )
+            leadingContent()
 
-            VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
-
-            // GPS status with blinking circular LED lamp
-            Column(horizontalAlignment = Alignment.Start) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
-                ) {
-                    Text(
-                        text = "GPS",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1
-                    )
-                    GpsBlinkingLamp(status = gpsLampStatus)
-                }
-                Text(
-                    text = gpsDisplay,
-                    fontFamily = FontFamily.Monospace,
-                    fontWeight = FontWeight.Bold,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = gpsValueColor,
-                    maxLines = 1
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(horizontal = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                // 1. Speed in Knots (tap to toggle km/h)
+                CompactTelemetryCell(
+                    label = "السرعة",
+                    value = speedDisplay,
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        showKmh = !showKmh
+                    },
+                    modifier = Modifier.weight(1f)
                 )
+
+                VerticalDivider(
+                    modifier = Modifier.height(26.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                )
+
+                // 2. Compass / Heading (tap to open Compass)
+                CompactTelemetryCell(
+                    label = "الاتجاه",
+                    value = headingDisplay,
+                    valueColor = MaterialTheme.colorScheme.onSurface,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                        onOpenCompass()
+                    },
+                    modifier = Modifier.weight(1f)
+                )
+
+                VerticalDivider(
+                    modifier = Modifier.height(26.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                )
+
+                // 3. GPS & Weather/Hazard Warning Status (tap to open 5-day forecast & Moon/Tide)
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier
+                        .weight(1.1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            selectedDialogTab = 0
+                            onOpenForecastDialog()
+                        }
+                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        GpsBlinkingLamp(status = gpsLampStatus)
+                        Text(
+                            text = statusLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Text(
+                        text = statusValue,
+                        fontFamily = FontFamily.Monospace,
+                        fontWeight = FontWeight.ExtraBold,
+                        style = MaterialTheme.typography.labelLarge,
+                        fontSize = 12.5.sp,
+                        color = statusColor,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
-
-            MetricChip(
-                label = "القمر والمد",
-                value = "${todayMoon.phaseNameAr} ${todayMoon.illuminationPercent}%",
-                valueColor = MaterialTheme.colorScheme.tertiary,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    selectedDialogTab = 1
-                    onOpenForecastDialog()
-                }
-            )
-
-            VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
-
-            MetricChip(
-                label = if (isWeatherHazardNow) "تحذير طقس!" else "الرياح والموج",
-                value = windWaveDisplay,
-                valueColor = if (isWeatherHazardNow) Color(0xFFDC2626) else MaterialTheme.colorScheme.secondary,
-                onClick = {
-                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                    selectedDialogTab = 0
-                    onOpenForecastDialog()
-                }
-            )
-
-            VerticalDivider(modifier = Modifier.heightIn(max = 26.dp))
-
-            MetricChip(
-                label = "البطارية",
-                value = "$batteryPercent%",
-                valueColor = if (batteryPercent <= 15) {
-                    MaterialTheme.colorScheme.error
-                } else {
-                    MaterialTheme.colorScheme.onSurface
-                }
-            )
+            trailingContent()
         }
     }
 
@@ -307,7 +363,7 @@ fun MarineInfoBar(
 
                         Text(
                             text = if (weatherCache.updatedAtEpochMs > 0L) {
-                                "الساعات القادمة (كل 3 ساعات — متاحة أوفلاين):"
+                                "الساعات القادمة (كل 3 ساعات — متاحة أوفلاين · البطارية $batteryPercent%):"
                             } else {
                                 "اضغط \"تحديث الطقس (5 أيام)\" عند توفر الشبكة لحفظ التوقعات أوفلاين:"
                             },
@@ -429,13 +485,51 @@ fun MarineInfoBar(
 }
 
 @Composable
+private fun CompactTelemetryCell(
+    label: String,
+    value: String,
+    valueColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        modifier = modifier
+            .clip(RoundedCornerShape(10.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall,
+            fontSize = 10.sp,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+        Text(
+            text = value,
+            fontFamily = FontFamily.Monospace,
+            fontWeight = FontWeight.ExtraBold,
+            style = MaterialTheme.typography.labelLarge,
+            fontSize = 12.5.sp,
+            color = valueColor,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
 private fun GpsBlinkingLamp(status: GpsLampStatus) {
     key(status) {
         val transition = rememberInfiniteTransition(label = "gps_led_lamp")
         val halfCycleMs = when (status) {
-            GpsLampStatus.STRONG_GREEN -> 750 // 1.5s gentle pulse
-            GpsLampStatus.MEDIUM_ORANGE -> 450 // 0.9s moderate blink
-            GpsLampStatus.LOST_OR_WEAK_RED -> 250 // 0.5s fast clear blink
+            GpsLampStatus.STRONG_GREEN -> 750
+            GpsLampStatus.MEDIUM_ORANGE -> 450
+            GpsLampStatus.LOST_OR_WEAK_RED -> 250
         }
         val minAlpha = when (status) {
             GpsLampStatus.STRONG_GREEN -> 0.40f
@@ -458,55 +552,23 @@ private fun GpsBlinkingLamp(status: GpsLampStatus) {
         }
 
         Box(
-            modifier = Modifier.size(14.dp),
+            modifier = Modifier.size(11.dp),
             contentAlignment = Alignment.Center
         ) {
             Box(
                 modifier = Modifier
-                    .size(14.dp)
+                    .size(11.dp)
                     .alpha(lampAlpha * 0.35f)
                     .clip(CircleShape)
                     .background(lampColor)
             )
             Box(
                 modifier = Modifier
-                    .size(9.dp)
+                    .size(7.dp)
                     .alpha(lampAlpha)
                     .clip(CircleShape)
                     .background(lampColor)
             )
         }
-    }
-}
-
-@Composable
-private fun MetricChip(
-    label: String,
-    value: String,
-    valueColor: Color,
-    onClick: (() -> Unit)? = null
-) {
-    Column(
-        horizontalAlignment = Alignment.Start,
-        modifier = if (onClick != null) {
-            Modifier.clickable(onClick = onClick)
-        } else {
-            Modifier
-        }
-    ) {
-        Text(
-            text = label,
-            style = MaterialTheme.typography.labelSmall,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
-        )
-        Text(
-            text = value,
-            fontFamily = FontFamily.Monospace,
-            fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.labelLarge,
-            color = valueColor,
-            maxLines = 1
-        )
     }
 }

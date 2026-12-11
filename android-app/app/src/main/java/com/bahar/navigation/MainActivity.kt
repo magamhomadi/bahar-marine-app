@@ -51,8 +51,6 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Badge
-import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -138,6 +136,7 @@ import com.bahar.navigation.license.FishermanRegistrationManager
 import com.bahar.navigation.license.SubscriptionManager
 import com.bahar.navigation.location.ActiveFamilySafetyTrip
 import com.bahar.navigation.location.ActiveNavigationHolder
+import com.bahar.navigation.location.BreadcrumbTrackManager
 import com.bahar.navigation.location.CompassReading
 import com.bahar.navigation.location.CoordinateUtils
 import com.bahar.navigation.location.FamilyContact
@@ -314,7 +313,6 @@ private fun BaharRootApp(
     var isSyncingWeather by remember { mutableStateOf(false) }
     var playingVoiceWaypointId by remember { mutableStateOf<Long?>(null) }
 
-    var showFilterDropdown by remember { mutableStateOf(false) }
     var showMoreDropdown by remember { mutableStateOf(false) }
     var showSaveOptionsDialog by remember { mutableStateOf(false) }
     var showForecastDialog by remember { mutableStateOf(false) }
@@ -373,6 +371,7 @@ private fun BaharRootApp(
     val marineZones by db.marineZoneDao().observeAll().collectAsState(initial = emptyList())
     val tracks by db.trackDao().observeAllTracks().collectAsState(initial = emptyList())
     val trackPoints by db.trackDao().observeAllPoints().collectAsState(initial = emptyList())
+    val breadcrumbPoints by db.breadcrumbDao().observeAll().collectAsState(initial = emptyList())
     val fishingLogs by db.fishingLogDao().observeAll().collectAsState(initial = emptyList())
     val pastTrips = remember(fishingLogs, tracks, trackPoints) {
         buildPastTripRecords(
@@ -583,6 +582,16 @@ private fun BaharRootApp(
         }
     }
 
+    // Periodically purge breadcrumb points older than 5 days (120 hours)
+    LaunchedEffect(Unit) {
+        while (true) {
+            withContext(Dispatchers.IO) {
+                BreadcrumbTrackManager.pruneExpired(db)
+            }
+            delay(10L * 60_000L)
+        }
+    }
+
     val lifecycleOwner = LocalLifecycleOwner.current
     var isAppForegroundResumed by remember {
         mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
@@ -670,6 +679,9 @@ private fun BaharRootApp(
                 currentFix = fix
                 ActiveNavigationHolder.updateLiveLocation(fix)
                 TripComputer.onLocationFix(fix)
+                scope.launch(Dispatchers.IO) {
+                    BreadcrumbTrackManager.recordFixIfDue(db, fix)
+                }
 
                 val now = System.currentTimeMillis()
                 val anchor = stationaryAnchorFix
@@ -1556,251 +1568,6 @@ private fun BaharRootApp(
             }
         }
 
-        @Composable
-        fun BaharFloatingTopBar() {
-            Surface(
-                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.80f),
-                shape = RoundedCornerShape(18.dp),
-                tonalElevation = 4.dp,
-                shadowElevation = 6.dp,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 6.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    IconButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            scope.launch { drawerState.open() }
-                        },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Menu,
-                            contentDescription = "القائمة والتبويبات"
-                        )
-                    }
-
-                    if (isLandscape) {
-                        Text(
-                            text = "بحّار",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)
-                    ) {
-                        // أداة تحديد المسار بتحريك السهم (Crosshair Route Builder)
-                        Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                isCrosshairRouteBuilderActive = !isCrosshairRouteBuilderActive
-                                if (isCrosshairRouteBuilderActive) {
-                                    isRulerActive = false
-                                }
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
-                            colors = if (isCrosshairRouteBuilderActive) {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.primary,
-                                    contentColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            } else {
-                                ButtonDefaults.buttonColors(
-                                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
-                                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            },
-                            modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp)
-                        ) {
-                            Icon(
-                                imageVector = BaharIcons.CrosshairRoute,
-                                contentDescription = "رسم مسار",
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "رسم مسار",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-
-                        // زر مشاركة الخريطة والنقاط مرفوعاً في الشريط العلوي بجانب بقية الأزرار
-                        Button(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showShareExportDialog = true
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                            contentPadding = PaddingValues(horizontal = 9.dp, vertical = 5.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
-                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                            ),
-                            modifier = Modifier.defaultMinSize(minWidth = 1.dp, minHeight = 34.dp)
-                        ) {
-                            Icon(
-                                imageVector = BaharIcons.Share,
-                                contentDescription = "مشاركة الخريطة والنقاط",
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                text = "مشاركة",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-
-                        // زر التبديل السريع بين الوضع الأفقي والعمودي (Chartplotter Mode)
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val activity = context.findActivity()
-                                activity?.requestedOrientation = if (isLandscape) {
-                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
-                                } else {
-                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                }
-                            },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = BaharIcons.ScreenRotate,
-                                contentDescription = if (isLandscape) "التبديل للوضع العمودي" else "التبديل للوضع الأفقي",
-                                tint = if (isLandscape) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                },
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-
-                        // المستشار البحري الذكي
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showSmartAdvisorSheet = true
-                            },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Icon(
-                                imageVector = BaharIcons.SmartSparkle,
-                                contentDescription = "المستشار البحري الذكي",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        // توصيل بقارب بلوتوث / واي فاي
-                        IconButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                preselectedShareWaypoint = null
-                                showNearbyShareDialog = true
-                            },
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            BadgedBox(
-                                badge = {
-                                    if (nearbyState.connectedCount > 0) {
-                                        Badge {
-                                            Text(nearbyState.connectedCount.toString())
-                                        }
-                                    }
-                                }
-                            ) {
-                                Icon(
-                                    imageVector = BaharIcons.BluetoothBoat,
-                                    contentDescription = "توصيل بقارب"
-                                )
-                            }
-                        }
-
-                        // فلترة النقاط
-                        Box {
-                            IconButton(
-                                onClick = { showFilterDropdown = true },
-                                modifier = Modifier.size(34.dp)
-                            ) {
-                                Icon(
-                                    imageVector = BaharIcons.FilterLayers,
-                                    contentDescription = "فلترة النقاط",
-                                    tint = if (activeMapFilter != MarineMapFilter.ALL) {
-                                        MaterialTheme.colorScheme.secondary
-                                    } else {
-                                        MaterialTheme.colorScheme.onSurface
-                                    }
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showFilterDropdown,
-                                onDismissRequest = { showFilterDropdown = false }
-                            ) {
-                                for (filter in MarineMapFilter.entries) {
-                                    DropdownMenuItem(
-                                        text = { Text(filter.labelAr, fontWeight = FontWeight.SemiBold) },
-                                        trailingIcon = {
-                                            if (activeMapFilter == filter) {
-                                                Icon(Icons.Default.Check, contentDescription = null)
-                                            }
-                                        },
-                                        onClick = {
-                                            activeMapFilter = filter
-                                            activeView = BaharViewMode.MAP
-                                            showFilterDropdown = false
-                                        }
-                                    )
-                                }
-                                HorizontalDivider()
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = if (showSignalSpotsOnMap) {
-                                                "إظهار نقاط تغطية الشبكة (📶)"
-                                            } else {
-                                                "نقاط تغطية الشبكة (📶) مخفية"
-                                            },
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        if (showSignalSpotsOnMap) {
-                                            Icon(Icons.Default.Check, contentDescription = null)
-                                        }
-                                    },
-                                    onClick = {
-                                        showSignalSpotsOnMap = !showSignalSpotsOnMap
-                                        showFilterDropdown = false
-                                    }
-                                )
-                            }
-                        }
-
-                        BaharMoreOverflowMenu()
-                    }
-                }
-            }
-        }
-
         ModalNavigationDrawer(
             drawerState = drawerState,
             gesturesEnabled = drawerState.isOpen || activeView != BaharViewMode.MAP,
@@ -2391,7 +2158,43 @@ private fun BaharRootApp(
                                     snackbarHostState.showSnackbar("تم حذف نقطة تغطية الشبكة ✓")
                                 }
                             },
-                            topBarContent = { BaharFloatingTopBar() }
+                            breadcrumbPoints = breadcrumbPoints,
+                            connectedBoatsCount = nearbyState.connectedCount,
+                            onOpenDrawer = { scope.launch { drawerState.open() } },
+                            onOpenCompass = {
+                                isPowerSaveNightCompass = false
+                                activeView = BaharViewMode.COMPASS
+                            },
+                            onOpenNightCompass = {
+                                isPowerSaveNightCompass = true
+                                activeView = BaharViewMode.COMPASS
+                            },
+                            onToggleNightAmoled = { isNightAmoled = !isNightAmoled },
+                            onSelectFilter = { filter -> activeMapFilter = filter },
+                            onToggleSignalSpots = { showSignalSpotsOnMap = !showSignalSpotsOnMap },
+                            onOpenNearbyShare = {
+                                preselectedShareWaypoint = null
+                                showNearbyShareDialog = true
+                            },
+                            onToggleCrosshairRoute = {
+                                isCrosshairRouteBuilderActive = !isCrosshairRouteBuilderActive
+                                if (isCrosshairRouteBuilderActive) isRulerActive = false
+                            },
+                            onToggleRuler = {
+                                isRulerActive = !isRulerActive
+                                if (isRulerActive) isCrosshairRouteBuilderActive = false
+                            },
+                            onToggleTrackRecording = { toggleTrackRecording() },
+                            onOpenShareExport = { showShareExportDialog = true },
+                            onToggleOrientation = {
+                                val activity = context.findActivity()
+                                activity?.requestedOrientation = if (isLandscape) {
+                                    ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                                } else {
+                                    ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                }
+                            },
+                            onOpenSaveOptions = { showSaveOptionsDialog = true }
                         )
 
                         BaharViewMode.COMPASS -> Box(

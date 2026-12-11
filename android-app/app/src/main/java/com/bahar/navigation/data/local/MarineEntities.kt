@@ -136,3 +136,17 @@ data class SignalSpotEntity(
     val timestampMs: Long = System.currentTimeMillis()
 )
 
+@Entity(
+    tableName = "breadcrumb_points",
+    indices = [Index(value = ["timestampMs"])]
+)
+data class BreadcrumbPointEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val latitude: Double,
+    val longitude: Double,
+    val speedKnots: Double = 0.0,
+    val bearingDeg: Float = 0f,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
+

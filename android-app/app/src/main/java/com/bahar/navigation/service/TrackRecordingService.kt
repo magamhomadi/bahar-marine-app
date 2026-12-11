@@ -16,6 +16,7 @@ import com.bahar.navigation.data.local.AppDatabase
 import com.bahar.navigation.data.local.TrackEntity
 import com.bahar.navigation.data.local.TrackPointEntity
 import com.bahar.navigation.location.ActiveNavigationHolder
+import com.bahar.navigation.location.BreadcrumbTrackManager
 import com.bahar.navigation.location.MarineLocationFix
 import com.bahar.navigation.location.NavigationMetrics
 import com.bahar.navigation.location.OfflineGpsEngine
@@ -127,6 +128,11 @@ class TrackRecordingService : Service() {
                     )
 
                     if (fix.accuracyMeters > 45f) return@collect
+
+                    // Record into 5-day (120h) Magellan breadcrumb trail
+                    runCatching {
+                        BreadcrumbTrackManager.recordFixIfDue(db, fix)
+                    }
 
                     // Lightweight automatic cellular signal sampling (every 60s or 250m)
                     runCatching {

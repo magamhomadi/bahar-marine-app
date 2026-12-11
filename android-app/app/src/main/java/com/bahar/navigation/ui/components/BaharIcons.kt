@@ -729,6 +729,118 @@ object BaharIcons {
             }
         }.build()
     }
+
+    val LayersStack: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharLayersStack",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(11.99f, 18.54f)
+                lineTo(4.62f, 12.81f)
+                lineTo(3f, 14.07f)
+                lineTo(12f, 21.07f)
+                lineTo(21f, 14.07f)
+                lineTo(19.37f, 12.8f)
+                lineTo(11.99f, 18.54f)
+                close()
+                moveTo(12f, 16f)
+                lineTo(19.36f, 10.27f)
+                lineTo(21f, 9f)
+                lineTo(12f, 2f)
+                lineTo(3f, 9f)
+                lineTo(4.63f, 10.27f)
+                lineTo(12f, 16f)
+                close()
+            }
+        }.build()
+    }
+
+    val NightMoon: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharNightMoon",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(12f, 3f)
+                curveTo(7.03f, 3f, 3f, 7.03f, 3f, 12f)
+                reflectiveCurveTo(7.03f, 21f, 12f, 21f)
+                curveTo(15.42f, 21f, 18.39f, 19.09f, 19.9f, 16.29f)
+                curveTo(15.86f, 16.77f, 12.23f, 13.59f, 12.23f, 9.5f)
+                curveTo(12.23f, 7.03f, 13.55f, 4.87f, 15.53f, 3.69f)
+                curveTo(14.42f, 3.25f, 13.23f, 3f, 12f, 3f)
+                close()
+            }
+        }.build()
+    }
+
+    val MapToolbox: ImageVector by lazy {
+        ImageVector.Builder(
+            name = "BaharMapToolbox",
+            defaultWidth = 24.dp,
+            defaultHeight = 24.dp,
+            viewportWidth = 24f,
+            viewportHeight = 24f
+        ).apply {
+            path(fill = SolidColor(Color.Black)) {
+                moveTo(3f, 17f)
+                verticalLineTo(19f)
+                horizontalLineTo(9f)
+                verticalLineTo(17f)
+                horizontalLineTo(3f)
+                close()
+                moveTo(3f, 5f)
+                verticalLineTo(7f)
+                horizontalLineTo(13f)
+                verticalLineTo(5f)
+                horizontalLineTo(3f)
+                close()
+                moveTo(13f, 21f)
+                verticalLineTo(19f)
+                horizontalLineTo(21f)
+                verticalLineTo(17f)
+                horizontalLineTo(13f)
+                verticalLineTo(15f)
+                horizontalLineTo(11f)
+                verticalLineTo(21f)
+                horizontalLineTo(13f)
+                close()
+                moveTo(7f, 9f)
+                verticalLineTo(11f)
+                horizontalLineTo(3f)
+                verticalLineTo(13f)
+                horizontalLineTo(7f)
+                verticalLineTo(15f)
+                horizontalLineTo(9f)
+                verticalLineTo(9f)
+                horizontalLineTo(7f)
+                close()
+                moveTo(21f, 13f)
+                verticalLineTo(11f)
+                horizontalLineTo(11f)
+                verticalLineTo(13f)
+                horizontalLineTo(21f)
+                close()
+                moveTo(15f, 9f)
+                horizontalLineTo(17f)
+                verticalLineTo(7f)
+                horizontalLineTo(21f)
+                verticalLineTo(5f)
+                horizontalLineTo(17f)
+                verticalLineTo(3f)
+                horizontalLineTo(15f)
+                verticalLineTo(9f)
+                close()
+            }
+        }.build()
+    }
 }
+
 
 

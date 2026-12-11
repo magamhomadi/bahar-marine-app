@@ -11,8 +11,16 @@ import android.graphics.RectF
 import android.util.Log
 import android.view.animation.DecelerateInterpolator
 import android.view.animation.LinearInterpolator
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,27 +31,34 @@ import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Home
-import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FloatingActionButtonDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -68,8 +83,10 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -77,7 +94,9 @@ import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -86,6 +105,7 @@ import com.bahar.navigation.ai.RecommendedFishingSpot
 import com.bahar.navigation.data.MapSnapshotExportRequest
 import com.bahar.navigation.data.OfflineMarineWeatherCache
 import com.bahar.navigation.data.SnapshotPointLabel
+import com.bahar.navigation.data.local.BreadcrumbPointEntity
 import com.bahar.navigation.data.local.MarineZoneEntity
 import com.bahar.navigation.data.local.MarineZoneType
 import com.bahar.navigation.data.local.SignalLevel
@@ -99,6 +119,7 @@ import com.bahar.navigation.location.ActiveTripConfig
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import com.bahar.navigation.location.BreadcrumbTrackManager
 import com.bahar.navigation.location.CoordinateFormat
 import com.bahar.navigation.location.CoordinateUtils
 import com.bahar.navigation.location.FamilySafetyManager
@@ -271,7 +292,21 @@ fun MapLibreScreen(
     onStartBuiltRoute: (List<WaypointEntity>, Boolean) -> Unit = { _, _ -> },
     focusedTripHighlight: FocusedTripHighlight? = null,
     onClearFocusedTrip: () -> Unit = {},
-    topBarContent: @Composable () -> Unit = {}
+    breadcrumbPoints: List<BreadcrumbPointEntity> = emptyList(),
+    connectedBoatsCount: Int = 0,
+    onOpenDrawer: () -> Unit = {},
+    onOpenCompass: () -> Unit = {},
+    onOpenNightCompass: () -> Unit = {},
+    onToggleNightAmoled: () -> Unit = {},
+    onSelectFilter: (MarineMapFilter) -> Unit = {},
+    onToggleSignalSpots: () -> Unit = {},
+    onOpenNearbyShare: () -> Unit = {},
+    onToggleCrosshairRoute: () -> Unit = {},
+    onToggleRuler: () -> Unit = {},
+    onToggleTrackRecording: () -> Unit = {},
+    onOpenShareExport: () -> Unit = {},
+    onToggleOrientation: () -> Unit = {},
+    onOpenSaveOptions: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -290,7 +325,7 @@ fun MapLibreScreen(
     var hasCenteredOnRealGps by remember { mutableStateOf(false) }
     var selectedPoint by remember { mutableStateOf<SelectedMapPoint?>(null) }
     var showNearestSignalDialog by remember { mutableStateOf(false) }
-    var showLayerMenu by remember { mutableStateOf(false) }
+    var showToolsPanel by remember { mutableStateOf(false) }
     var mapInstance by remember { mutableStateOf<MapLibreMap?>(null) }
     var rulerPoints by remember { mutableStateOf<List<LatLng>>(emptyList()) }
     var routeBuilderPoints by remember { mutableStateOf<List<WaypointEntity>>(emptyList()) }
@@ -611,6 +646,9 @@ fun MapLibreScreen(
                 currentFix = currentFix,
                 activeRouteState = activeRouteState
             )
+            val breadcrumbGeoJson = BreadcrumbTrackManager.buildDisplayGeoJson(breadcrumbPoints)
+            (style.getSource("bahar_breadcrumb_src") as? GeoJsonSource)
+                ?.setGeoJson(breadcrumbGeoJson)
             val initFix = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
             if (initFix != null) {
                 boatMotionState.snapTo(initFix.latitude, initFix.longitude, boatHeadingDeg)
@@ -804,6 +842,18 @@ fun MapLibreScreen(
             currentFix = currentFix,
             activeRouteState = activeRouteState
         )
+    }
+
+    // Continuously render the 5-day (120h) Magellan breadcrumb trail on the map
+    LaunchedEffect(mapInstance, breadcrumbPoints, styleLoaded) {
+        val style = mapInstance?.style ?: return@LaunchedEffect
+        if (!styleLoaded) return@LaunchedEffect
+        ensureMarineOverlayLayers(style)
+        val breadcrumbGeoJson = withContext(Dispatchers.Default) {
+            BreadcrumbTrackManager.buildDisplayGeoJson(breadcrumbPoints)
+        }
+        (style.getSource("bahar_breadcrumb_src") as? GeoJsonSource)
+            ?.setGeoJson(breadcrumbGeoJson)
     }
 
     // Magellan-smooth boat arrow & heading animation with GPS jitter smoothing & lifecycle guard
@@ -1250,7 +1300,15 @@ fun MapLibreScreen(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Top Overlay: Compact Semi-Transparent Bar + Info Bar + Active Navigation HUD Card + Map Status + Safety Alerts
+        // Top HUD: Compact Telemetry Bar + Collapsible Floating Tools Panel + Contextual Banners
+        val hasActiveToolOrFilter = activeFilter != MarineMapFilter.ALL ||
+            !showSignalSpots ||
+            isNightAmoled ||
+            connectedBoatsCount > 0 ||
+            isCrosshairRouteBuilderActive ||
+            isRulerActive ||
+            isRecordingTrack
+
         Column(
             modifier = Modifier
                 .align(Alignment.TopCenter)
@@ -1259,18 +1317,19 @@ fun MapLibreScreen(
                 .displayCutoutPadding()
                 .padding(
                     horizontal = if (isLandscape) 14.dp else 10.dp,
-                    vertical = if (isLandscape) 4.dp else 6.dp
+                    vertical = if (isLandscape) 6.dp else 8.dp
                 )
                 .animateContentSize(),
-            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 4.dp else 6.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isLandscape) 6.dp else 8.dp)
         ) {
-            topBarContent()
-
             val validMoonLon = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude
                 ?: safeAnchorLon
+
             MarineInfoBar(
                 currentFix = currentFix,
+                boatHeadingDeg = boatHeadingDeg,
                 isGpsServiceEnabled = isGpsServiceEnabled,
+                hasDangerHazard = activeHazardAlert != null,
                 currentLonForMoon = validMoonLon,
                 batteryPercent = batteryPercent,
                 weatherCache = weatherCache,
@@ -1278,8 +1337,515 @@ fun MapLibreScreen(
                 showForecastDialog = showForecastDialog,
                 onOpenForecastDialog = onOpenForecastDialog,
                 onDismissForecastDialog = onDismissForecastDialog,
-                onRefreshWeather = onRefreshWeather
+                onRefreshWeather = onRefreshWeather,
+                onOpenCompass = onOpenCompass,
+                leadingContent = {
+                    IconButton(
+                        onClick = {
+                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                            showToolsPanel = false
+                            onOpenDrawer()
+                        },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Menu,
+                            contentDescription = "القائمة الرئيسية",
+                            tint = MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                },
+                trailingContent = {
+                    BadgedBox(
+                        badge = {
+                            if (connectedBoatsCount > 0) {
+                                Badge {
+                                    Text(connectedBoatsCount.toString(), fontSize = 9.sp)
+                                }
+                            } else if (hasActiveToolOrFilter && !showToolsPanel) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                            }
+                        }
+                    ) {
+                        Surface(
+                            color = if (showToolsPanel) {
+                                MaterialTheme.colorScheme.primary
+                            } else {
+                                MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.85f)
+                            },
+                            contentColor = if (showToolsPanel) {
+                                MaterialTheme.colorScheme.onPrimary
+                            } else {
+                                MaterialTheme.colorScheme.onSecondaryContainer
+                            },
+                            shape = RoundedCornerShape(12.dp),
+                            onClick = {
+                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                showToolsPanel = !showToolsPanel
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(
+                                    imageVector = BaharIcons.MapToolbox,
+                                    contentDescription = "أدوات الخريطة",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "الأدوات",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+                }
             )
+
+            // Collapsible Side/Floating Tools Panel (Layers, Filters, Night Compass, Boats, Saving & Route Tools)
+            AnimatedVisibility(
+                visible = showToolsPanel,
+                enter = fadeIn() + expandVertically(expandFrom = Alignment.Top),
+                exit = fadeOut() + shrinkVertically(shrinkTowards = Alignment.Top),
+                modifier = Modifier.align(Alignment.End)
+            ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(
+                        width = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    ),
+                    tonalElevation = 6.dp,
+                    shadowElevation = 10.dp,
+                    modifier = Modifier
+                        .widthIn(min = 260.dp, max = if (isLandscape) 340.dp else 312.dp)
+                        .heightIn(max = if (isLandscape) 220.dp else 430.dp)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "أدوات الخريطة والملاحة",
+                                style = MaterialTheme.typography.titleSmall,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            IconButton(
+                                onClick = { showToolsPanel = false },
+                                modifier = Modifier.size(28.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = "إغلاق لوحة الأدوات",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
+
+                        // 1. Map Layers
+                        Text(
+                            text = "طبقات الخريطة",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            if (validActiveChartFile != null) {
+                                ToolsChipButton(
+                                    label = "🗺️ خريطة محلية",
+                                    selected = useLocalChartFile,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        useLocalChartFile = true
+                                    }
+                                )
+                            }
+                            for (mode in MarineMapLayerMode.entries) {
+                                val selected = !useLocalChartFile && selectedLayerMode == mode
+                                ToolsChipButton(
+                                    label = "${mode.iconEmoji} ${mode.labelAr}",
+                                    selected = selected,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        useLocalChartFile = false
+                                        selectedLayerMode = mode
+                                    }
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                        // 2. Map Filters & Signal Coverage
+                        Text(
+                            text = "فلترة النقاط والبيانات",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            for (filter in MarineMapFilter.entries) {
+                                ToolsChipButton(
+                                    label = filter.labelAr,
+                                    selected = activeFilter == filter,
+                                    onClick = {
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                        onSelectFilter(filter)
+                                    }
+                                )
+                            }
+                            ToolsChipButton(
+                                label = if (showSignalSpots) "📶 التغطية ظاهرة" else "📶 التغطية مخفية",
+                                selected = showSignalSpots,
+                                onClick = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onToggleSignalSpots()
+                                }
+                            )
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+
+                        // 3. Quick Tools & Modes Grid (2 columns)
+                        Text(
+                            text = "الملاحة والتوصيل والحفظ",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolsActionTile(
+                                icon = BaharIcons.NightMoon,
+                                label = "البوصلة الليلية",
+                                active = false,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onOpenNightCompass()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ToolsActionTile(
+                                icon = BaharIcons.NightMoon,
+                                label = if (isNightAmoled) "الوضع النهاري" else "الوضع الليلي",
+                                active = isNightAmoled,
+                                onClick = { onToggleNightAmoled() },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolsActionTile(
+                                icon = BaharIcons.BluetoothBoat,
+                                label = if (connectedBoatsCount > 0) "القوارب ($connectedBoatsCount)" else "توصيل القوارب",
+                                active = connectedBoatsCount > 0,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onOpenNearbyShare()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ToolsActionTile(
+                                icon = BaharIcons.AddLocation,
+                                label = "حفظ متقدم / صوت",
+                                active = isRecordingVoice,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onOpenSaveOptions()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolsActionTile(
+                                icon = BaharIcons.CrosshairRoute,
+                                label = "رسم مسار",
+                                active = isCrosshairRouteBuilderActive,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onToggleCrosshairRoute()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ToolsActionTile(
+                                icon = BaharIcons.RouteLine,
+                                label = "قياس المسافة",
+                                active = isRulerActive,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onToggleRuler()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolsActionTile(
+                                icon = BaharIcons.MyLocationTarget,
+                                label = if (isRecordingTrack) "إيقاف المسار" else "تسجيل المسار",
+                                active = isRecordingTrack,
+                                isDangerActive = isRecordingTrack,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onToggleTrackRecording()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ToolsActionTile(
+                                icon = BaharIcons.CellSignal,
+                                label = "أقرب تغطية",
+                                active = false,
+                                onClick = {
+                                    showToolsPanel = false
+                                    showNearestSignalDialog = true
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolsActionTile(
+                                icon = BaharIcons.SmartSparkle,
+                                label = "المستشار الذكي",
+                                active = false,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onOpenSmartAdvisor()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ToolsActionTile(
+                                icon = BaharIcons.FishCatch,
+                                label = if (activeTripConfig.isActive) "تسجيل حصيلة" else "بدء رحلة صيد",
+                                active = activeTripConfig.isActive,
+                                onClick = {
+                                    showToolsPanel = false
+                                    if (activeTripConfig.isActive) onOpenQuickCatchLog() else onOpenTripSetup()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            ToolsActionTile(
+                                icon = BaharIcons.SharePoint,
+                                label = "مشاركة وتصدير",
+                                active = false,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onOpenShareExport()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                            ToolsActionTile(
+                                icon = BaharIcons.ScreenRotate,
+                                label = if (isLandscape) "وضع عمودي" else "وضع أفقي",
+                                active = isLandscape,
+                                onClick = {
+                                    showToolsPanel = false
+                                    onToggleOrientation()
+                                },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Contextual status row: ONLY shown when caching/error, active filter, recording, or active trip
+            val statusBannerText: String? = when {
+                mapLoadPhase == MapLoadPhase.NETWORK_ERROR ->
+                    "تعذر تحميل الخريطة: ${mapErrorDetail ?: "تحقق من الشبكة"}"
+                autoCacheState.stage == AutoCacheStage.CACHING || autoCacheState.stage == AutoCacheStage.ERROR ->
+                    autoCacheState.statusLabelAr.takeIf { it.isNotBlank() }
+                else -> null
+            }
+            val showContextualRow = !statusBannerText.isNullOrBlank() ||
+                (activeSafetyTrip.isActive && activeSafetyTrip.notifyFamilyEnabled) ||
+                activeTripConfig.isActive ||
+                isRecordingTrack ||
+                activeFilter != MarineMapFilter.ALL
+
+            if (showContextualRow) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!statusBannerText.isNullOrBlank()) {
+                        val isErrorStatus = mapLoadPhase == MapLoadPhase.NETWORK_ERROR ||
+                            (!useLocalChartFile && autoCacheState.stage == AutoCacheStage.ERROR)
+                        Surface(
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(
+                                1.dp,
+                                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                            ),
+                            tonalElevation = 2.dp,
+                            shadowElevation = 2.dp,
+                            modifier = Modifier.weight(1f, fill = false)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = statusBannerText,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isErrorStatus) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 2,
+                                    modifier = Modifier.weight(1f, fill = false)
+                                )
+                                if (isErrorStatus) {
+                                    TextButton(
+                                        onClick = {
+                                            if (autoCacheState.stage == AutoCacheStage.ERROR && mapLoadPhase != MapLoadPhase.NETWORK_ERROR) {
+                                                autoCacheManager.retryLastDownload()
+                                            } else {
+                                                mapErrorDetail = null
+                                                styleAttemptNonce += 1
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                        modifier = Modifier.defaultMinSize(minHeight = 28.dp)
+                                    ) {
+                                        Text(
+                                            text = "إعادة المحاولة",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Spacer(modifier = Modifier.width(1.dp))
+                    }
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (activeFilter != MarineMapFilter.ALL) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.94f),
+                                shape = RoundedCornerShape(12.dp),
+                                border = BorderStroke(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                                ),
+                                onClick = { onSelectFilter(MarineMapFilter.ALL) }
+                            ) {
+                                Text(
+                                    text = "فلتر: ${activeFilter.labelAr} ×",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        if (activeSafetyTrip.isActive && activeSafetyTrip.notifyFamilyEnabled) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f),
+                                shape = RoundedCornerShape(12.dp),
+                                onClick = onArrivedSafely
+                            ) {
+                                Text(
+                                    text = "وصلت بسلام ✓ (${FamilySafetyManager.formatExpectedReturnTime(activeSafetyTrip.expectedReturnTimeMs)})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        } else if (activeTripConfig.isActive) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
+                                shape = RoundedCornerShape(12.dp),
+                                onClick = onOpenTripSetup
+                            ) {
+                                Text(
+                                    text = "رحلة: ${activeTripConfig.targetSpecies}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+
+                        if (isRecordingTrack) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.error.copy(alpha = 0.94f),
+                                shape = RoundedCornerShape(12.dp),
+                                onClick = onToggleTrackRecording
+                            ) {
+                                Text(
+                                    text = "● تسجيل المسار",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             val stormSummary = remember(weatherCache) {
                 weatherCache.analyzeStormAndRainAlerts()
@@ -1291,7 +1857,7 @@ fun MapLibreScreen(
             if (stormSummary.has24hRedWarning && dismissedStormBannerKey != stormBannerKey) {
                 Surface(
                     color = Color(0xFFDC2626),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     tonalElevation = 4.dp,
                     shadowElevation = 4.dp,
                     onClick = onOpenForecastDialog,
@@ -1358,6 +1924,10 @@ fun MapLibreScreen(
                 Surface(
                     color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
                     shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)
+                    ),
                     tonalElevation = 4.dp,
                     shadowElevation = 4.dp,
                     modifier = Modifier.fillMaxWidth()
@@ -1473,209 +2043,15 @@ fun MapLibreScreen(
                 }
             }
 
-            // Honest network/style/offline status row + trip status pill
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val statusBannerText: String? = when {
-                    mapLoadPhase == MapLoadPhase.NETWORK_ERROR ->
-                        "تعذر تحميل الخريطة: ${mapErrorDetail ?: "تحقق من الشبكة"}"
-                    useLocalChartFile && validActiveChartFile != null ->
-                        "الخريطة محفوظة ✓ (ملف محلي)"
-                    autoCacheState.stage == AutoCacheStage.READY ->
-                        "الخريطة محفوظة ✓"
-                    autoCacheState.stage == AutoCacheStage.CACHING || autoCacheState.stage == AutoCacheStage.ERROR ->
-                        autoCacheState.statusLabelAr.takeIf { it.isNotBlank() }
-                    else -> null
-                }
-
-                if (!statusBannerText.isNullOrBlank()) {
-                    val isErrorStatus = mapLoadPhase == MapLoadPhase.NETWORK_ERROR ||
-                        (!useLocalChartFile && autoCacheState.stage == AutoCacheStage.ERROR)
-                    val isReadyStatus = (useLocalChartFile && validActiveChartFile != null) ||
-                        autoCacheState.stage == AutoCacheStage.READY
-
-                    Surface(
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
-                        shape = RoundedCornerShape(12.dp),
-                        tonalElevation = 2.dp,
-                        shadowElevation = 2.dp,
-                        modifier = Modifier.weight(1f, fill = false)
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Text(
-                                text = statusBannerText,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = when {
-                                    isErrorStatus -> MaterialTheme.colorScheme.error
-                                    isReadyStatus -> MaterialTheme.colorScheme.primary
-                                    else -> MaterialTheme.colorScheme.onSurface
-                                },
-                                maxLines = 2,
-                                modifier = Modifier.weight(1f, fill = false)
-                            )
-
-                            if (isErrorStatus) {
-                                TextButton(
-                                    onClick = {
-                                        if (autoCacheState.stage == AutoCacheStage.ERROR && mapLoadPhase != MapLoadPhase.NETWORK_ERROR) {
-                                            autoCacheManager.retryLastDownload()
-                                        } else {
-                                            mapErrorDetail = null
-                                            styleAttemptNonce += 1
-                                        }
-                                    },
-                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                                    modifier = Modifier.defaultMinSize(minHeight = 28.dp)
-                                ) {
-                                    Text(
-                                        text = "إعادة المحاولة",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    Box(modifier = Modifier)
-                }
-
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    if (activeSafetyTrip.isActive && activeSafetyTrip.notifyFamilyEnabled) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(12.dp),
-                            onClick = onArrivedSafely
-                        ) {
-                            Text(
-                                text = "وصلت بسلام ✓ (${FamilySafetyManager.formatExpectedReturnTime(activeSafetyTrip.expectedReturnTimeMs)})",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    } else if (activeTripConfig.isActive) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(12.dp),
-                            onClick = onOpenTripSetup
-                        ) {
-                            Text(
-                                text = "رحلة: ${activeTripConfig.targetSpecies}",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-
-                    if (isRecordingTrack) {
-                        Surface(
-                            color = MaterialTheme.colorScheme.error.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Text(
-                                text = "● تسجيل المسار",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onError,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-                    }
-
-                    Box {
-                        Surface(
-                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.94f),
-                            shape = RoundedCornerShape(12.dp),
-                            tonalElevation = 3.dp,
-                            shadowElevation = 3.dp,
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                showLayerMenu = true
-                            }
-                        ) {
-                            Text(
-                                text = if (useLocalChartFile && validActiveChartFile != null) {
-                                    "🗺️ خريطة محلية"
-                                } else {
-                                    "${selectedLayerMode.iconEmoji} ${selectedLayerMode.labelAr}"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                            )
-                        }
-
-                        DropdownMenu(
-                            expanded = showLayerMenu,
-                            onDismissRequest = { showLayerMenu = false }
-                        ) {
-                            if (validActiveChartFile != null) {
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "🗺️ خريطة محلية (ملف أوفلاين)",
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        if (useLocalChartFile) {
-                                            Icon(Icons.Default.Check, contentDescription = null)
-                                        }
-                                    },
-                                    onClick = {
-                                        useLocalChartFile = true
-                                        showLayerMenu = false
-                                    }
-                                )
-                            }
-                            for (mode in MarineMapLayerMode.entries) {
-                                val selected = !useLocalChartFile && selectedLayerMode == mode
-                                DropdownMenuItem(
-                                    text = {
-                                        Text(
-                                            text = "${mode.iconEmoji} ${mode.labelAr}",
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
-                                        )
-                                    },
-                                    trailingIcon = {
-                                        if (selected) {
-                                            Icon(Icons.Default.Check, contentDescription = null)
-                                        }
-                                    },
-                                    onClick = {
-                                        useLocalChartFile = false
-                                        selectedLayerMode = mode
-                                        showLayerMenu = false
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
             // Focused Past Trip Track Banner
             if (focusedTripHighlight != null) {
                 Surface(
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.96f),
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(
+                        1.dp,
+                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+                    ),
                     tonalElevation = 3.dp,
                     shadowElevation = 3.dp,
                     modifier = Modifier.fillMaxWidth()
@@ -1979,119 +2355,102 @@ fun MapLibreScreen(
                     .padding(horizontal = if (isLandscape) 24.dp else 12.dp, vertical = 10.dp)
             )
         } else {
-            // Bottom-Start One-Handed Cluster: adapts to horizontal row in Landscape chartplotter mode
+            // Decluttered Bottom Clusters: Only essential navigation + emergency + save controls on map
+            val recenterBoatAction = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val map = mapInstance
+                if (map != null) {
+                    val fix = currentFix
+                    val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
+                    val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
+                    val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+                    if (followBoatCamera) {
+                        val nextHeadingUp = !isHeadingUpCamera
+                        isHeadingUpCamera = nextHeadingUp
+                        val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
+                        lastAnimatedBearingDeg = targetBearing.toFloat()
+                        lastHeadingAnimTimeMs = System.currentTimeMillis()
+                        map.animateCamera(
+                            CameraUpdateFactory.newCameraPosition(
+                                CameraPosition.Builder()
+                                    .target(LatLng(targetLat, targetLon))
+                                    .zoom(targetZoom)
+                                    .bearing(targetBearing)
+                                    .build()
+                            ),
+                            550
+                        )
+                    } else {
+                        followBoatCamera = true
+                        val targetBearing = if (isHeadingUpCamera) boatHeadingDeg.toDouble() else 0.0
+                        lastAnimatedBearingDeg = targetBearing.toFloat()
+                        lastHeadingAnimTimeMs = System.currentTimeMillis()
+                        map.animateCamera(
+                            CameraUpdateFactory.newCameraPosition(
+                                CameraPosition.Builder()
+                                    .target(LatLng(targetLat, targetLon))
+                                    .zoom(targetZoom)
+                                    .bearing(targetBearing)
+                                    .build()
+                            ),
+                            600
+                        )
+                    }
+                }
+            }
+
+            val toggleHeadingUpAction = {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val map = mapInstance
+                if (map != null) {
+                    val nextHeadingUp = !isHeadingUpCamera
+                    isHeadingUpCamera = nextHeadingUp
+                    followBoatCamera = true
+                    val fix = currentFix
+                    val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
+                    val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
+                    val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
+                    val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
+                    lastAnimatedBearingDeg = targetBearing.toFloat()
+                    lastHeadingAnimTimeMs = System.currentTimeMillis()
+                    map.animateCamera(
+                        CameraUpdateFactory.newCameraPosition(
+                            CameraPosition.Builder()
+                                .target(LatLng(targetLat, targetLon))
+                                .zoom(targetZoom)
+                                .bearing(targetBearing)
+                                .build()
+                        ),
+                        550
+                    )
+                }
+            }
+
             if (isLandscape) {
                 Row(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .navigationBarsPadding()
                         .displayCutoutPadding()
-                        .padding(start = 14.dp, bottom = 10.dp),
+                        .padding(start = 14.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     SmallFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenSmartAdvisor()
-                        },
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
-                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
-                    ) {
-                        Icon(imageVector = BaharIcons.SmartSparkle, contentDescription = "المستشار البحري الذكي")
-                    }
-
-                    SmallFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (activeTripConfig.isActive) onOpenQuickCatchLog() else onOpenTripSetup()
-                        },
-                        containerColor = if (activeTripConfig.isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = if (activeTripConfig.isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSecondaryContainer,
-                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
-                    ) {
-                        Icon(
-                            imageVector = BaharIcons.FishCatch,
-                            contentDescription = if (activeTripConfig.isActive) "تسجيل حصيلة الصيد" else "بدء رحلة صيد"
-                        )
-                    }
-
-                    SmallFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val map = mapInstance ?: return@SmallFloatingActionButton
-                            val fix = currentFix
-                            val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
-                            val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
-                            val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
-                            if (followBoatCamera) {
-                                val nextHeadingUp = !isHeadingUpCamera
-                                isHeadingUpCamera = nextHeadingUp
-                                val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
-                                lastAnimatedBearingDeg = targetBearing.toFloat()
-                                lastHeadingAnimTimeMs = System.currentTimeMillis()
-                                map.animateCamera(
-                                    CameraUpdateFactory.newCameraPosition(
-                                        CameraPosition.Builder()
-                                            .target(LatLng(targetLat, targetLon))
-                                            .zoom(targetZoom)
-                                            .bearing(targetBearing)
-                                            .build()
-                                    ),
-                                    550
-                                )
-                            } else {
-                                followBoatCamera = true
-                                val targetBearing = if (isHeadingUpCamera) boatHeadingDeg.toDouble() else 0.0
-                                lastAnimatedBearingDeg = targetBearing.toFloat()
-                                lastHeadingAnimTimeMs = System.currentTimeMillis()
-                                map.animateCamera(
-                                    CameraUpdateFactory.newCameraPosition(
-                                        CameraPosition.Builder()
-                                            .target(LatLng(targetLat, targetLon))
-                                            .zoom(targetZoom)
-                                            .bearing(targetBearing)
-                                            .build()
-                                    ),
-                                    600
-                                )
-                            }
-                        },
+                        onClick = recenterBoatAction,
                         containerColor = if (followBoatCamera) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
                         contentColor = if (followBoatCamera) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(14.dp),
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                     ) {
                         Icon(imageVector = BaharIcons.MyLocationTarget, contentDescription = "تحديد موقع القارب")
                     }
 
                     SmallFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            val map = mapInstance ?: return@SmallFloatingActionButton
-                            val nextHeadingUp = !isHeadingUpCamera
-                            isHeadingUpCamera = nextHeadingUp
-                            followBoatCamera = true
-                            val fix = currentFix
-                            val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
-                            val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
-                            val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
-                            val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
-                            lastAnimatedBearingDeg = targetBearing.toFloat()
-                            lastHeadingAnimTimeMs = System.currentTimeMillis()
-                            map.animateCamera(
-                                CameraUpdateFactory.newCameraPosition(
-                                    CameraPosition.Builder()
-                                        .target(LatLng(targetLat, targetLon))
-                                        .zoom(targetZoom)
-                                        .bearing(targetBearing)
-                                        .build()
-                                ),
-                                550
-                            )
-                        },
+                        onClick = toggleHeadingUpAction,
                         containerColor = if (isHeadingUpCamera) MaterialTheme.colorScheme.tertiaryContainer else MaterialTheme.colorScheme.surface,
                         contentColor = if (isHeadingUpCamera) MaterialTheme.colorScheme.onTertiaryContainer else MaterialTheme.colorScheme.onSurface,
+                        shape = RoundedCornerShape(14.dp),
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                     ) {
                         Icon(
@@ -2100,18 +2459,6 @@ fun MapLibreScreen(
                             modifier = Modifier.rotate(-currentCameraBearing.toFloat())
                         )
                     }
-
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showNearestSignalDialog = true
-                        },
-                        icon = { Icon(imageVector = BaharIcons.CellSignal, contentDescription = null) },
-                        text = { Text(text = "أقرب اتصال", fontWeight = FontWeight.Bold, maxLines = 1) },
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
-                    )
                 }
 
                 Row(
@@ -2119,7 +2466,7 @@ fun MapLibreScreen(
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
                         .displayCutoutPadding()
-                        .padding(end = 14.dp, bottom = 10.dp),
+                        .padding(end = 14.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -2130,6 +2477,7 @@ fun MapLibreScreen(
                         },
                         containerColor = MaterialTheme.colorScheme.error,
                         contentColor = MaterialTheme.colorScheme.onError,
+                        shape = RoundedCornerShape(14.dp),
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                     ) {
                         Text(text = "SOS", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.ExtraBold)
@@ -2142,6 +2490,7 @@ fun MapLibreScreen(
                         },
                         containerColor = MaterialTheme.colorScheme.secondaryContainer,
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        shape = RoundedCornerShape(14.dp),
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                     ) {
                         Icon(
@@ -2163,202 +2512,72 @@ fun MapLibreScreen(
                                 maxLines = 1
                             )
                         },
+                        shape = RoundedCornerShape(16.dp),
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp)
                     )
                 }
             } else {
-                // Bottom-Start One-Handed Cluster: Nearest Signal + Smart Advisor AI + Catch Log / Trip + Recenter Boat
+                // Bottom-Start Compact Navigation Pair: Recenter Boat + Compass Heading-Up
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomStart)
                         .navigationBarsPadding()
-                        .padding(start = 14.dp, bottom = 14.dp),
+                        .padding(start = 14.dp, bottom = 16.dp),
                     horizontalAlignment = Alignment.Start,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     SmallFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                            onOpenSmartAdvisor()
+                        onClick = toggleHeadingUpAction,
+                        containerColor = if (isHeadingUpCamera) {
+                            MaterialTheme.colorScheme.tertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.surface
                         },
-                        containerColor = MaterialTheme.colorScheme.tertiaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                        contentColor = if (isHeadingUpCamera) {
+                            MaterialTheme.colorScheme.onTertiaryContainer
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        shape = RoundedCornerShape(14.dp),
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                     ) {
                         Icon(
-                            imageVector = BaharIcons.SmartSparkle,
-                            contentDescription = "المستشار البحري الذكي"
+                            imageVector = BaharIcons.CompassExplore,
+                            contentDescription = if (isHeadingUpCamera) "توجيه الشمال للأعلى" else "توجيه الخريطة مع القارب",
+                            modifier = Modifier.rotate(-currentCameraBearing.toFloat())
                         )
                     }
 
                     SmallFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            if (activeTripConfig.isActive) {
-                                onOpenQuickCatchLog()
-                            } else {
-                                onOpenTripSetup()
-                            }
-                        },
-                        containerColor = if (activeTripConfig.isActive) {
+                        onClick = recenterBoatAction,
+                        containerColor = if (followBoatCamera) {
                             MaterialTheme.colorScheme.primaryContainer
                         } else {
-                            MaterialTheme.colorScheme.secondaryContainer
+                            MaterialTheme.colorScheme.surface
                         },
-                        contentColor = if (activeTripConfig.isActive) {
+                        contentColor = if (followBoatCamera) {
                             MaterialTheme.colorScheme.onPrimaryContainer
                         } else {
-                            MaterialTheme.colorScheme.onSecondaryContainer
+                            MaterialTheme.colorScheme.onSurface
                         },
+                        shape = RoundedCornerShape(14.dp),
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                     ) {
                         Icon(
-                            imageVector = BaharIcons.FishCatch,
-                            contentDescription = if (activeTripConfig.isActive) "تسجيل حصيلة الصيد" else "بدء رحلة صيد"
+                            imageVector = BaharIcons.MyLocationTarget,
+                            contentDescription = "تحديد موقع القارب"
                         )
                     }
-
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        SmallFloatingActionButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val map = mapInstance ?: return@SmallFloatingActionButton
-                                val fix = currentFix
-                                val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
-                                val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
-                                val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
-                                if (followBoatCamera) {
-                                    val nextHeadingUp = !isHeadingUpCamera
-                                    isHeadingUpCamera = nextHeadingUp
-                                    val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
-                                    lastAnimatedBearingDeg = targetBearing.toFloat()
-                                    lastHeadingAnimTimeMs = System.currentTimeMillis()
-                                    map.animateCamera(
-                                        CameraUpdateFactory.newCameraPosition(
-                                            CameraPosition.Builder()
-                                                .target(LatLng(targetLat, targetLon))
-                                                .zoom(targetZoom)
-                                                .bearing(targetBearing)
-                                                .build()
-                                        ),
-                                        550
-                                    )
-                                } else {
-                                    followBoatCamera = true
-                                    val targetBearing = if (isHeadingUpCamera) boatHeadingDeg.toDouble() else 0.0
-                                    lastAnimatedBearingDeg = targetBearing.toFloat()
-                                    lastHeadingAnimTimeMs = System.currentTimeMillis()
-                                    map.animateCamera(
-                                        CameraUpdateFactory.newCameraPosition(
-                                            CameraPosition.Builder()
-                                                .target(LatLng(targetLat, targetLon))
-                                                .zoom(targetZoom)
-                                                .bearing(targetBearing)
-                                                .build()
-                                        ),
-                                        600
-                                    )
-                                }
-                            },
-                            containerColor = if (followBoatCamera) {
-                                MaterialTheme.colorScheme.primaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            contentColor = if (followBoatCamera) {
-                                MaterialTheme.colorScheme.onPrimaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = BaharIcons.MyLocationTarget,
-                                contentDescription = "تحديد موقع القارب"
-                            )
-                        }
-
-                        SmallFloatingActionButton(
-                            onClick = {
-                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                val map = mapInstance ?: return@SmallFloatingActionButton
-                                val nextHeadingUp = !isHeadingUpCamera
-                                isHeadingUpCamera = nextHeadingUp
-                                followBoatCamera = true
-                                val fix = currentFix
-                                val targetLat = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.latitude ?: safeAnchorLat
-                                val targetLon = fix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }?.longitude ?: safeAnchorLon
-                                val targetZoom = maxOf(map.cameraPosition.zoom, COASTAL_DEFAULT_ZOOM)
-                                val targetBearing = if (nextHeadingUp) boatHeadingDeg.toDouble() else 0.0
-                                lastAnimatedBearingDeg = targetBearing.toFloat()
-                                lastHeadingAnimTimeMs = System.currentTimeMillis()
-                                map.animateCamera(
-                                    CameraUpdateFactory.newCameraPosition(
-                                        CameraPosition.Builder()
-                                            .target(LatLng(targetLat, targetLon))
-                                            .zoom(targetZoom)
-                                            .bearing(targetBearing)
-                                            .build()
-                                    ),
-                                    550
-                                )
-                            },
-                            containerColor = if (isHeadingUpCamera) {
-                                MaterialTheme.colorScheme.tertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.surface
-                            },
-                            contentColor = if (isHeadingUpCamera) {
-                                MaterialTheme.colorScheme.onTertiaryContainer
-                            } else {
-                                MaterialTheme.colorScheme.onSurface
-                            },
-                            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
-                        ) {
-                            Icon(
-                                imageVector = BaharIcons.CompassExplore,
-                                contentDescription = if (isHeadingUpCamera) "توجيه الشمال للأعلى" else "توجيه الخريطة مع القارب",
-                                modifier = Modifier.rotate(-currentCameraBearing.toFloat())
-                            )
-                        }
-                    }
-
-                    ExtendedFloatingActionButton(
-                        onClick = {
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            showNearestSignalDialog = true
-                        },
-                        icon = {
-                            Icon(
-                                imageVector = BaharIcons.CellSignal,
-                                contentDescription = null
-                            )
-                        },
-                        text = {
-                            Text(
-                                text = "أقرب نقطة اتصال",
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                        },
-                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
-                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
-                    )
                 }
 
-                // Bottom-End Floating Action Cluster: SOS + Return to Port + Save My Location
-                // (Share/Export button was lifted to the compact top bar for full-screen map breathing room)
+                // Bottom-End Primary Marine Actions: SOS + Return to Port + Save My Location
                 Column(
                     modifier = Modifier
                         .align(Alignment.BottomEnd)
                         .navigationBarsPadding()
-                        .padding(end = 14.dp, bottom = 14.dp),
+                        .padding(end = 14.dp, bottom = 16.dp),
                     horizontalAlignment = Alignment.End,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -2373,6 +2592,7 @@ fun MapLibreScreen(
                             },
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError,
+                            shape = RoundedCornerShape(14.dp),
                             elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                         ) {
                             Text(
@@ -2389,6 +2609,7 @@ fun MapLibreScreen(
                             },
                             containerColor = MaterialTheme.colorScheme.secondaryContainer,
                             contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                            shape = RoundedCornerShape(14.dp),
                             elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp)
                         ) {
                             Icon(
@@ -2416,6 +2637,7 @@ fun MapLibreScreen(
                                 maxLines = 1
                             )
                         },
+                        shape = RoundedCornerShape(16.dp),
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary,
                         elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 6.dp)
@@ -3010,6 +3232,112 @@ fun MapLibreScreen(
     }
 }
 
+@Composable
+private fun ToolsChipButton(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        color = if (selected) {
+            MaterialTheme.colorScheme.primary
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerHigh
+        },
+        contentColor = if (selected) {
+            MaterialTheme.colorScheme.onPrimary
+        } else {
+            MaterialTheme.colorScheme.onSurface
+        },
+        shape = RoundedCornerShape(10.dp),
+        border = if (selected) {
+            null
+        } else {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+        },
+        onClick = onClick
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            if (selected) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
+private fun ToolsActionTile(
+    icon: ImageVector,
+    label: String,
+    active: Boolean,
+    isDangerActive: Boolean = false,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val containerColor = when {
+        active && isDangerActive -> MaterialTheme.colorScheme.error
+        active -> MaterialTheme.colorScheme.primaryContainer
+        else -> MaterialTheme.colorScheme.surfaceContainerLow
+    }
+    val contentColor = when {
+        active && isDangerActive -> MaterialTheme.colorScheme.onError
+        active -> MaterialTheme.colorScheme.onPrimaryContainer
+        else -> MaterialTheme.colorScheme.onSurface
+    }
+    Surface(
+        color = containerColor,
+        contentColor = contentColor,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (active) {
+                contentColor.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)
+            }
+        ),
+        onClick = onClick,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp)
+            )
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                softWrap = false
+            )
+        }
+    }
+}
+
 private const val TAG = "BaharMapScreen"
 private const val COASTAL_DEFAULT_ZOOM = 11.0
 
@@ -3130,6 +3458,31 @@ private fun ensureMarineOverlayLayers(style: Style) {
             LineLayer("bahar_hotspot_stroke", "bahar_hotspot_src").withProperties(
                 PropertyFactory.lineColor("#059669"),
                 PropertyFactory.lineWidth(2.4f)
+            )
+        )
+    }
+
+    // 5-Day (120h) Magellan-style Breadcrumb Track: thin, crisp dashed orange trail over dark casing
+    // Placed above polygon fills and BELOW danger points, markers, routes, and boat arrow
+    if (style.getSource("bahar_breadcrumb_src") == null) {
+        style.addSource(GeoJsonSource("bahar_breadcrumb_src", emptyFeatureCollection()))
+        style.addLayer(
+            LineLayer("bahar_breadcrumb_casing", "bahar_breadcrumb_src").withProperties(
+                PropertyFactory.lineColor("#0F172A"),
+                PropertyFactory.lineWidth(3.0f),
+                PropertyFactory.lineOpacity(0.42f),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
+            )
+        )
+        style.addLayer(
+            LineLayer("bahar_breadcrumb_line", "bahar_breadcrumb_src").withProperties(
+                PropertyFactory.lineColor("#FB923C"),
+                PropertyFactory.lineWidth(2.0f),
+                PropertyFactory.lineOpacity(0.92f),
+                PropertyFactory.lineDasharray(arrayOf(3.0f, 1.8f)),
+                PropertyFactory.lineCap(Property.LINE_CAP_ROUND),
+                PropertyFactory.lineJoin(Property.LINE_JOIN_ROUND)
             )
         )
     }
