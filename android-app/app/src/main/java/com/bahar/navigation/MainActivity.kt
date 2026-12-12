@@ -52,6 +52,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -77,6 +78,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -120,11 +122,14 @@ import com.bahar.navigation.ai.FishingScoringEngine
 import com.bahar.navigation.ai.GeminiMarineAdvisor
 import com.bahar.navigation.ai.OfflineAiRecommendation
 import com.bahar.navigation.audio.VoiceNoteRecorder
+import com.bahar.navigation.data.CatchInsightsManager
 import com.bahar.navigation.data.GpxAndMapExporter
 import com.bahar.navigation.data.MapSnapshotDestination
 import com.bahar.navigation.data.MapSnapshotExportRequest
 import com.bahar.navigation.data.MarineEnvironmentRepository
+import com.bahar.navigation.data.PendingTraderInvoice
 import com.bahar.navigation.data.SnapshotPointLabel
+import com.bahar.navigation.data.TraderInvoiceManager
 import com.bahar.navigation.data.TripAccountingCalculator
 import com.bahar.navigation.data.TripAccountingQuickInfo
 import com.bahar.navigation.data.local.AppDatabase
@@ -141,6 +146,7 @@ import com.bahar.navigation.data.local.TripCrewRole
 import com.bahar.navigation.data.local.WaypointCategory
 import com.bahar.navigation.data.local.WaypointEntity
 import com.bahar.navigation.license.FishermanRegistrationManager
+import com.bahar.navigation.license.RemoteSubscriptionChecker
 import com.bahar.navigation.license.SubscriptionManager
 import com.bahar.navigation.location.ActiveFamilySafetyTrip
 import com.bahar.navigation.location.ActiveNavigationHolder
@@ -171,6 +177,7 @@ import com.bahar.navigation.ui.components.BaharIcons
 import com.bahar.navigation.ui.components.CoordinateFormatSettingsDialog
 import com.bahar.navigation.ui.components.FamilyMessageDispatchDialog
 import com.bahar.navigation.ui.components.FamilySafetySettingsDialog
+import com.bahar.navigation.ui.components.ImportTraderInvoiceTargetDialog
 import com.bahar.navigation.ui.components.ManualCoordinateInputDialog
 import com.bahar.navigation.ui.components.MapDownloadSettingsDialog
 import com.bahar.navigation.ui.components.MarineWeatherForecastCard
@@ -368,6 +375,10 @@ private fun BaharRootApp(
     var showManualCoordinateDialog by remember { mutableStateOf(false) }
     var showCoordinateFormatDialog by remember { mutableStateOf(false) }
     var showTermsAndPrivacyDialog by remember { mutableStateOf(false) }
+    var showAnonymousInsightsDialog by remember { mutableStateOf(false) }
+    var anonymousCatchInsightsEnabled by remember {
+        mutableStateOf(CatchInsightsManager.isAnonymousContributionEnabled(context))
+    }
     var isRulerActive by remember { mutableStateOf(false) }
     var isCrosshairRouteBuilderActive by remember { mutableStateOf(false) }
     var familyDispatchTitle by remember { mutableStateOf("") }
@@ -443,6 +454,10 @@ private fun BaharRootApp(
         byKey to standalone
     }
     var activeAccountingDialogId by remember { mutableStateOf<Long?>(null) }
+    var activeAccountingInitialTab by remember { mutableIntStateOf(0) }
+    var pendingTraderInvoices by remember { mutableStateOf<List<PendingTraderInvoice>>(emptyList()) }
+    var invoiceTargetSelection by remember { mutableStateOf<PendingTraderInvoice?>(null) }
+    var isImportingInvoice by remember { mutableStateOf(false) }
     var focusedTripHighlight by remember { mutableStateOf<FocusedTripHighlight?>(null) }
     val signalSpots by db.signalSpotDao().observeAll().collectAsState(initial = emptyList())
     val weatherCache by environmentRepo.weatherCache.collectAsState()
@@ -641,6 +656,25 @@ private fun BaharRootApp(
 
     LaunchedEffect(Unit) {
         appUpdateManager.checkForUpdate(manualTrigger = false)
+        RemoteSubscriptionChecker.schedulePeriodicSync(context)
+        if (autoCacheManager.isOnline()) {
+            val revoked = RemoteSubscriptionChecker.checkNow(context, subscriptionManager)
+            if (revoked) {
+                snackbarHostState.showSnackbar(SubscriptionManager.DEFAULT_REVOCATION_MESSAGE)
+            }
+        }
+    }
+
+    LaunchedEffect(
+        fishermanProfile.isRegistered,
+        fishermanProfile.phone,
+        activeView,
+        activeAccountingDialogId
+    ) {
+        val phone = fishermanProfile.phone
+        if (phone.isNotBlank() && autoCacheManager.isOnline()) {
+            pendingTraderInvoices = TraderInvoiceManager.fetchPendingInvoicesForPhone(context, phone, db)
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -685,6 +719,19 @@ private fun BaharRootApp(
                     lastTouchOrMoveMs = System.currentTimeMillis()
                     isIgnoringBatteryOptimizations = isAppIgnoringBatteryOptimizations(context)
                     subscriptionManager.refreshClockGuard()
+                    scope.launch {
+                        if (autoCacheManager.isOnline()) {
+                            RemoteSubscriptionChecker.checkNow(context, subscriptionManager)
+                            val phone = fishermanProfile.phone
+                            if (phone.isNotBlank()) {
+                                pendingTraderInvoices = TraderInvoiceManager.fetchPendingInvoicesForPhone(
+                                    context,
+                                    phone,
+                                    db
+                                )
+                            }
+                        }
+                    }
                 }
                 Lifecycle.Event.ON_PAUSE,
                 Lifecycle.Event.ON_STOP -> {
@@ -1274,6 +1321,19 @@ private fun BaharRootApp(
             if (insertedLogId > 0L) {
                 showQuickCatchDialog = false
             }
+            if (abundance == CatchAbundance.EXCELLENT || abundance == CatchAbundance.MEDIUM) {
+                scope.launch {
+                    CatchInsightsManager.reportCatchInsight(
+                        context = context,
+                        lat = lat,
+                        lon = lon,
+                        fishType = species,
+                        abundance = abundance.labelAr,
+                        fishingMethod = method.labelAr,
+                        windKnots = weatherCache.activeWindKnots()
+                    )
+                }
+            }
             snackbarHostState.showSnackbar("تم تسجيل حصيلة ($species · ${abundance.labelAr}) في السجل ✓")
         }
     }
@@ -1373,116 +1433,162 @@ private fun BaharRootApp(
         }
     }
 
+    suspend fun getOrCreateAccountingIdForTrip(trip: PastTripRecord): Long = withContext(Dispatchers.IO) {
+        val dao = db.tripAccountingDao()
+        val existing = dao.getByLinkedTripKey(trip.uiKey)
+        if (existing != null) {
+            existing.id
+        } else {
+            val newId = dao.insertAccounting(
+                TripAccountingEntity(
+                    linkedTripKey = trip.uiKey,
+                    trackId = trip.trackId,
+                    fishingLogId = trip.logId,
+                    tripTitle = trip.title
+                )
+            )
+            dao.insertCrewList(
+                listOf(
+                    TripCrewEntity(
+                        accountingId = newId,
+                        name = "القارب",
+                        role = TripCrewRole.BOAT,
+                        shares = TripCrewRole.BOAT.defaultShares
+                    ),
+                    TripCrewEntity(
+                        accountingId = newId,
+                        name = "الناخوذة",
+                        role = TripCrewRole.CAPTAIN,
+                        shares = TripCrewRole.CAPTAIN.defaultShares
+                    )
+                )
+            )
+            newId
+        }
+    }
+
+    suspend fun getOrCreateActiveTripAccountingId(): Long = withContext(Dispatchers.IO) {
+        val dao = db.tripAccountingDao()
+        val existing = dao.getByLinkedTripKey("active_trip")
+        if (existing != null) {
+            existing.id
+        } else {
+            val title = if (activeTripConfig.isActive) {
+                "رحلة ${activeTripConfig.targetSpecies}"
+            } else {
+                "دفتر رحلة جديدة"
+            }
+            val newId = dao.insertAccounting(
+                TripAccountingEntity(
+                    linkedTripKey = "active_trip",
+                    tripTitle = title
+                )
+            )
+            dao.insertCrewList(
+                listOf(
+                    TripCrewEntity(
+                        accountingId = newId,
+                        name = "القارب",
+                        role = TripCrewRole.BOAT,
+                        shares = TripCrewRole.BOAT.defaultShares
+                    ),
+                    TripCrewEntity(
+                        accountingId = newId,
+                        name = "الناخوذة",
+                        role = TripCrewRole.CAPTAIN,
+                        shares = TripCrewRole.CAPTAIN.defaultShares
+                    )
+                )
+            )
+            newId
+        }
+    }
+
+    suspend fun createNewStandaloneAccountingId(customTitle: String): Long = withContext(Dispatchers.IO) {
+        val dao = db.tripAccountingDao()
+        val newId = dao.insertAccounting(
+            TripAccountingEntity(
+                linkedTripKey = "manual_${System.currentTimeMillis()}",
+                tripTitle = customTitle
+            )
+        )
+        dao.insertCrewList(
+            listOf(
+                TripCrewEntity(
+                    accountingId = newId,
+                    name = "القارب",
+                    role = TripCrewRole.BOAT,
+                    shares = TripCrewRole.BOAT.defaultShares
+                ),
+                TripCrewEntity(
+                    accountingId = newId,
+                    name = "الناخوذة",
+                    role = TripCrewRole.CAPTAIN,
+                    shares = TripCrewRole.CAPTAIN.defaultShares
+                )
+            )
+        )
+        newId
+    }
+
     fun openOrCreateAccountingForTrip(trip: PastTripRecord) {
         scope.launch {
-            val accId = withContext(Dispatchers.IO) {
-                val dao = db.tripAccountingDao()
-                val existing = dao.getByLinkedTripKey(trip.uiKey)
-                if (existing != null) {
-                    existing.id
-                } else {
-                    val newId = dao.insertAccounting(
-                        TripAccountingEntity(
-                            linkedTripKey = trip.uiKey,
-                            trackId = trip.trackId,
-                            fishingLogId = trip.logId,
-                            tripTitle = trip.title
-                        )
-                    )
-                    dao.insertCrewList(
-                        listOf(
-                            TripCrewEntity(
-                                accountingId = newId,
-                                name = "القارب",
-                                role = TripCrewRole.BOAT,
-                                shares = TripCrewRole.BOAT.defaultShares
-                            ),
-                            TripCrewEntity(
-                                accountingId = newId,
-                                name = "الناخوذة",
-                                role = TripCrewRole.CAPTAIN,
-                                shares = TripCrewRole.CAPTAIN.defaultShares
-                            )
-                        )
-                    )
-                    newId
-                }
-            }
+            val accId = getOrCreateAccountingIdForTrip(trip)
+            activeAccountingInitialTab = 0
             activeAccountingDialogId = accId
         }
     }
 
     fun openOrCreateActiveTripAccounting() {
         scope.launch {
-            val accId = withContext(Dispatchers.IO) {
-                val dao = db.tripAccountingDao()
-                val existing = dao.getByLinkedTripKey("active_trip")
-                if (existing != null) {
-                    existing.id
-                } else {
-                    val title = if (activeTripConfig.isActive) {
-                        "رحلة ${activeTripConfig.targetSpecies}"
-                    } else {
-                        "دفتر رحلة جديدة"
-                    }
-                    val newId = dao.insertAccounting(
-                        TripAccountingEntity(
-                            linkedTripKey = "active_trip",
-                            tripTitle = title
-                        )
-                    )
-                    dao.insertCrewList(
-                        listOf(
-                            TripCrewEntity(
-                                accountingId = newId,
-                                name = "القارب",
-                                role = TripCrewRole.BOAT,
-                                shares = TripCrewRole.BOAT.defaultShares
-                            ),
-                            TripCrewEntity(
-                                accountingId = newId,
-                                name = "الناخوذة",
-                                role = TripCrewRole.CAPTAIN,
-                                shares = TripCrewRole.CAPTAIN.defaultShares
-                            )
-                        )
-                    )
-                    newId
-                }
-            }
+            val accId = getOrCreateActiveTripAccountingId()
+            activeAccountingInitialTab = 0
             activeAccountingDialogId = accId
         }
     }
 
     fun createNewStandaloneAccounting() {
         scope.launch {
-            val accId = withContext(Dispatchers.IO) {
-                val dao = db.tripAccountingDao()
-                val newId = dao.insertAccounting(
-                    TripAccountingEntity(
-                        linkedTripKey = "manual_${System.currentTimeMillis()}",
-                        tripTitle = "رحلة صيد ${allTripAccountings.size + 1}"
-                    )
-                )
-                dao.insertCrewList(
-                    listOf(
-                        TripCrewEntity(
-                            accountingId = newId,
-                            name = "القارب",
-                            role = TripCrewRole.BOAT,
-                            shares = TripCrewRole.BOAT.defaultShares
-                        ),
-                        TripCrewEntity(
-                            accountingId = newId,
-                            name = "الناخوذة",
-                            role = TripCrewRole.CAPTAIN,
-                            shares = TripCrewRole.CAPTAIN.defaultShares
-                        )
-                    )
-                )
-                newId
-            }
+            val accId = createNewStandaloneAccountingId("رحلة صيد ${allTripAccountings.size + 1}")
+            activeAccountingInitialTab = 0
             activeAccountingDialogId = accId
+        }
+    }
+
+    fun performTraderInvoiceImport(
+        invoice: PendingTraderInvoice,
+        resolveTargetAccountingId: suspend () -> Long
+    ) {
+        if (isImportingInvoice) return
+        scope.launch {
+            isImportingInvoice = true
+            try {
+                val targetId = resolveTargetAccountingId()
+                val res = TraderInvoiceManager.importInvoiceIntoAccounting(
+                    context = context,
+                    db = db,
+                    invoice = invoice,
+                    targetAccountingId = targetId
+                )
+                res.onSuccess { importedAccId ->
+                    pendingTraderInvoices = pendingTraderInvoices.filterNot {
+                        it.invoiceId == invoice.invoiceId
+                    }
+                    invoiceTargetSelection = null
+                    activeAccountingInitialTab = 3 // تبويب المبيعات لمراجعة الأصناف وتعديلها بحرية
+                    activeAccountingDialogId = importedAccId
+                    snackbarHostState.showSnackbar(
+                        "تم إدراج فاتورة #${invoice.invoiceId} (${invoice.items.size} أصناف) في دفتر الحساب ✓"
+                    )
+                }.onFailure { err ->
+                    invoiceTargetSelection = null
+                    snackbarHostState.showSnackbar(
+                        err.localizedMessage ?: "تعذر إدراج الفاتورة"
+                    )
+                }
+            } finally {
+                isImportingInvoice = false
+            }
         }
     }
 
@@ -2246,6 +2352,28 @@ private fun BaharRootApp(
                             modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
                         )
                         NavigationDrawerItem(
+                            label = { Text("المساهمة المجهولة في خريطة وفرة الأسماك") },
+                            icon = { Icon(BaharIcons.FishingLog, contentDescription = null) },
+                            badge = {
+                                Text(
+                                    text = if (anonymousCatchInsightsEnabled) "مفعّل" else "متوقف",
+                                    color = if (anonymousCatchInsightsEnabled) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            },
+                            selected = false,
+                            onClick = {
+                                scope.launch { drawerState.close() }
+                                showAnonymousInsightsDialog = true
+                            },
+                            modifier = Modifier.padding(NavigationDrawerItemDefaults.ItemPadding)
+                        )
+                        NavigationDrawerItem(
                             label = { Text("شروط الاستخدام والخصوصية") },
                             icon = { Icon(BaharIcons.PolicyShield, contentDescription = null) },
                             selected = false,
@@ -2637,8 +2765,13 @@ private fun BaharRootApp(
                                 trips = pastTrips,
                                 accountingByTripKey = accountingByTripKey,
                                 standaloneAccountings = standaloneAccountings,
+                                pendingInvoices = pendingTraderInvoices,
+                                onImportPendingInvoice = { inv -> invoiceTargetSelection = inv },
                                 onOpenTripAccounting = { trip -> openOrCreateAccountingForTrip(trip) },
-                                onOpenAccountingById = { id -> activeAccountingDialogId = id },
+                                onOpenAccountingById = { id ->
+                                    activeAccountingInitialTab = 0
+                                    activeAccountingDialogId = id
+                                },
                                 onCreateNewAccounting = { createNewStandaloneAccounting() },
                                 onDeleteAccounting = { id -> deleteAccountingById(id) },
                                 onViewOnMap = { trip -> viewTripOnMap(trip) },
@@ -3767,11 +3900,160 @@ private fun BaharRootApp(
             }
         )
 
+        if (showAnonymousInsightsDialog) {
+            AlertDialog(
+                onDismissRequest = { showAnonymousInsightsDialog = false },
+                title = {
+                    Text(
+                        text = "المساهمة المجهولة في خريطة وفرة الأسماك",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text(
+                            text = "عند حفظ حصيلة الصيد أو مبيعات دفتر الرحلة وتوفر الإنترنت، يساهم التطبيق ببيانات مجهولة لتحليل مواسم ووفرة الأسماك العامة.",
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                        Surface(
+                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Text(
+                                text = "حماية خصوصيتك ونقاطك السرية:\n" +
+                                    "• لا نرسل الإحداثي الدقيق أبداً (يُقرّب إلى قطاع عام بنطاق ~2 كم).\n" +
+                                    "• لا نرسل اسم الصياد أو رقم الجوال أو معرف الجهاز.",
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(12.dp)
+                            )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (anonymousCatchInsightsEnabled) "المساهمة المجهولة مفعّلة" else "المساهمة المجهولة متوقفة",
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Switch(
+                                checked = anonymousCatchInsightsEnabled,
+                                onCheckedChange = { enabled ->
+                                    anonymousCatchInsightsEnabled = enabled
+                                    CatchInsightsManager.setAnonymousContributionEnabled(context, enabled)
+                                }
+                            )
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = { showAnonymousInsightsDialog = false }) {
+                        Text("تم")
+                    }
+                }
+            )
+        }
+
         activeAccountingDialogId?.let { accountingId ->
             TripAccountingDialog(
                 db = db,
                 accountingId = accountingId,
-                onDismiss = { activeAccountingDialogId = null }
+                initialTabIndex = activeAccountingInitialTab,
+                pendingInvoices = pendingTraderInvoices,
+                onImportPendingInvoice = { inv -> invoiceTargetSelection = inv },
+                onCatchRecorded = { fishName ->
+                    scope.launch {
+                        val acc = withContext(Dispatchers.IO) {
+                            db.tripAccountingDao().getAccountingById(accountingId)
+                        }
+                        val linkedLog = acc?.fishingLogId?.let { logId ->
+                            withContext(Dispatchers.IO) { db.fishingLogDao().getById(logId) }
+                        }
+                        val validCurrent = currentFix?.takeIf { it.latitude != 0.0 || it.longitude != 0.0 }
+                        val reportLat = linkedLog?.latitude?.takeIf { it != 0.0 }
+                            ?: validCurrent?.latitude
+                            ?: initialAnchorLat
+                        val reportLon = linkedLog?.longitude?.takeIf { it != 0.0 }
+                            ?: validCurrent?.longitude
+                            ?: initialAnchorLon
+                        CatchInsightsManager.reportCatchInsight(
+                            context = context,
+                            lat = reportLat,
+                            lon = reportLon,
+                            fishType = fishName,
+                            abundance = CatchAbundance.EXCELLENT.labelAr,
+                            fishingMethod = if (activeTripConfig.isActive) activeTripConfig.method.labelAr else null,
+                            windKnots = weatherCache.activeWindKnots()
+                        )
+                    }
+                },
+                onDismiss = {
+                    activeAccountingDialogId = null
+                    activeAccountingInitialTab = 0
+                }
+            )
+        }
+
+        invoiceTargetSelection?.let { pendingInv ->
+            ImportTraderInvoiceTargetDialog(
+                invoice = pendingInv,
+                pastTrips = pastTrips,
+                standaloneAccountings = standaloneAccountings,
+                isBusy = isImportingInvoice,
+                onInsertIntoActiveTrip = {
+                    performTraderInvoiceImport(pendingInv) {
+                        getOrCreateActiveTripAccountingId()
+                    }
+                },
+                onInsertIntoPastTrip = { trip ->
+                    performTraderInvoiceImport(pendingInv) {
+                        getOrCreateAccountingIdForTrip(trip)
+                    }
+                },
+                onInsertIntoExistingAccounting = { existingAccId ->
+                    performTraderInvoiceImport(pendingInv) {
+                        existingAccId
+                    }
+                },
+                onCreateNewTripAccounting = {
+                    performTraderInvoiceImport(pendingInv) {
+                        createNewStandaloneAccountingId(
+                            "فاتورة #${pendingInv.invoiceId} - ${pendingInv.traderName}".take(60)
+                        )
+                    }
+                },
+                onDismiss = { invoiceTargetSelection = null }
+            )
+        }
+
+        subState.revocationNotice?.let { noticeMsg ->
+            AlertDialog(
+                onDismissRequest = { subscriptionManager.dismissRevocationNotice() },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                },
+                title = {
+                    Text(
+                        text = "تنبيه حالة الاشتراك",
+                        fontWeight = FontWeight.ExtraBold
+                    )
+                },
+                text = {
+                    Text(
+                        text = "$noticeMsg\n\nتمت إعادة التطبيق فوراً إلى الخطة المجانية (بحد أقصى ${SubscriptionManager.MAX_FREE_WAYPOINTS} نقاط صيد محفوظة).",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = { subscriptionManager.dismissRevocationNotice() }) {
+                        Text("فهمت", fontWeight = FontWeight.Bold)
+                    }
+                }
             )
         }
         }

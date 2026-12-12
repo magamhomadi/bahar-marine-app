@@ -58,6 +58,30 @@ android {
             "FIRESTORE_SUBSCRIBERS_DOC_PREFIX",
             "\"projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/subscribers\""
         )
+
+        buildConfigField(
+            "String",
+            "FIRESTORE_CATCH_INSIGHTS_DOC_PREFIX",
+            "\"projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/catch_insights\""
+        )
+
+        buildConfigField(
+            "String",
+            "FIRESTORE_RUN_QUERY_URL",
+            "\"https://firestore.googleapis.com/v1/projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents:runQuery\""
+        )
+
+        buildConfigField(
+            "String",
+            "FIRESTORE_SUBSCRIPTION_STATUS_URL",
+            "\"https://firestore.googleapis.com/v1/projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/subscription_status\""
+        )
+
+        buildConfigField(
+            "String",
+            "FIRESTORE_TRADER_INVOICES_URL",
+            "\"https://firestore.googleapis.com/v1/projects/hidef-precept-xnzsc/databases/ai-studio-1358da95-8661-4fce-abaf-0aad63d1aae1/documents/trader_invoices\""
+        )
     }
 
     signingConfigs {
@@ -127,6 +151,7 @@ dependencies {
     implementation(libs.play.services.nearby)
     implementation(libs.kotlinx.coroutines.android)
 
-    // Encrypted Local Subscription Persistence
+    // Encrypted Local Subscription Persistence & Background Revocation Sync
     implementation(libs.androidx.security.crypto)
+    implementation(libs.androidx.work.runtime.ktx)
 }

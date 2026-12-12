@@ -41,6 +41,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.bahar.navigation.data.PendingTraderInvoice
 import com.bahar.navigation.data.TripAccountingCalculator
 import com.bahar.navigation.data.TripAccountingQuickInfo
 import com.bahar.navigation.data.local.CatchAbundance
@@ -50,6 +51,7 @@ import com.bahar.navigation.data.local.TrackPointEntity
 import com.bahar.navigation.location.MarineNavigationMath
 import com.bahar.navigation.location.OfflineGpsEngine
 import com.bahar.navigation.ui.components.BaharIcons
+import com.bahar.navigation.ui.components.PendingTraderInvoiceAlertCard
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -214,6 +216,8 @@ fun PastTripsScreen(
     trips: List<PastTripRecord>,
     accountingByTripKey: Map<String, TripAccountingQuickInfo> = emptyMap(),
     standaloneAccountings: List<TripAccountingQuickInfo> = emptyList(),
+    pendingInvoices: List<PendingTraderInvoice> = emptyList(),
+    onImportPendingInvoice: (PendingTraderInvoice) -> Unit = {},
     onOpenTripAccounting: (PastTripRecord) -> Unit = {},
     onOpenAccountingById: (Long) -> Unit = {},
     onCreateNewAccounting: () -> Unit = {},
@@ -236,6 +240,15 @@ fun PastTripsScreen(
         contentPadding = PaddingValues(14.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        if (pendingInvoices.isNotEmpty()) {
+            items(pendingInvoices, key = { "inv_${it.firestoreDocId}" }) { inv ->
+                PendingTraderInvoiceAlertCard(
+                    invoice = inv,
+                    onImportClick = { onImportPendingInvoice(inv) }
+                )
+            }
+        }
+
         item {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),

@@ -73,6 +73,8 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.bahar.navigation.data.CustomFishSpeciesStore
+import com.bahar.navigation.data.PendingTraderInvoice
 import com.bahar.navigation.data.TripAccountingCalculator
 import com.bahar.navigation.data.TripAccountingSummary
 import com.bahar.navigation.data.TripCrewSettlement
@@ -93,16 +95,6 @@ private enum class LedgerTab(val labelAr: String) {
     EXPENSES("الخرج"),
     SALES("المبيعات")
 }
-
-private val COMMON_FISH_SPECIES = listOf(
-    "كنعد",
-    "هامور",
-    "شعري",
-    "سبيطي",
-    "ناجل",
-    "صافي",
-    "تونة"
-)
 
 private val COMMON_UNITS = listOf("كجم", "حبة", "سلة", "ربطة")
 
@@ -139,6 +131,10 @@ private fun copyPlainTextToClipboard(context: Context, label: String, text: Stri
 fun TripAccountingDialog(
     db: AppDatabase,
     accountingId: Long,
+    initialTabIndex: Int = 0,
+    pendingInvoices: List<PendingTraderInvoice> = emptyList(),
+    onImportPendingInvoice: ((PendingTraderInvoice) -> Unit)? = null,
+    onCatchRecorded: (fishName: String) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -192,9 +188,12 @@ fun TripAccountingDialog(
         )
     }
 
-    var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var selectedTabIndex by remember(accountingId, initialTabIndex) {
+        mutableIntStateOf(initialTabIndex.coerceIn(0, LedgerTab.entries.lastIndex))
+    }
     var showRenameDialog by remember { mutableStateOf(false) }
     var editingSailor by remember { mutableStateOf<TripCrewEntity?>(null) }
+    var editingCatch by remember { mutableStateOf<TripCatchEntity?>(null) }
     var shareTargetDialogTitle by remember { mutableStateOf<String?>(null) }
     var shareTargetMessage by remember { mutableStateOf<String?>(null) }
 
@@ -272,6 +271,15 @@ fun TripAccountingDialog(
                         .padding(innerPadding)
                         .navigationBarsPadding()
                 ) {
+                    if (pendingInvoices.isNotEmpty() && onImportPendingInvoice != null) {
+                        val firstPending = pendingInvoices.first()
+                        PendingTraderInvoiceAlertCard(
+                            invoice = firstPending,
+                            onImportClick = { onImportPendingInvoice(firstPending) },
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                        )
+                    }
+
                     FinancialSummaryBanner(
                         summary = summary,
                         modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
@@ -444,9 +452,12 @@ fun TripAccountingDialog(
                                         )
                                         dao.touchUpdated(accountingId)
                                     }
+                                    CustomFishSpeciesStore.addSpecies(context, listOf(fishName))
+                                    onCatchRecorded(fishName)
                                     snackbarHostState.showSnackbar("تمت إضافة \"$fishName\" إلى المبيعات ✓")
                                 }
                             },
+                            onEditCatch = { catchItem -> editingCatch = catchItem },
                             onDeleteCatch = { catchItem ->
                                 scope.launch {
                                     withContext(Dispatchers.IO) {
@@ -460,6 +471,111 @@ fun TripAccountingDialog(
                 }
             }
         }
+    }
+
+    editingCatch?.let { targetCatch ->
+        var editFishName by remember(targetCatch.id) { mutableStateOf(targetCatch.fishName) }
+        var editQtyText by remember(targetCatch.id) {
+            mutableStateOf(TripAccountingCalculator.formatQuantity(targetCatch.quantityOrWeight))
+        }
+        var editPriceText by remember(targetCatch.id) {
+            mutableStateOf(TripAccountingCalculator.formatQuantity(targetCatch.unitPrice))
+        }
+        var editUnit by remember(targetCatch.id) { mutableStateOf(targetCatch.unitLabel) }
+        val qVal = parseArabicFriendlyDouble(editQtyText)
+        val pVal = parseArabicFriendlyDouble(editPriceText)
+        val validEdit = editFishName.trim().isNotEmpty() && qVal != null && qVal > 0.0 && pVal != null && pVal >= 0.0
+
+        AlertDialog(
+            onDismissRequest = { editingCatch = null },
+            title = { Text("تعديل صنف البيع", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = editFishName,
+                        onValueChange = { editFishName = it },
+                        label = { Text("اسم السمك") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = editQtyText,
+                            onValueChange = { editQtyText = it },
+                            label = { Text("الوزن / الكمية") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = editPriceText,
+                            onValueChange = { editPriceText = it },
+                            label = { Text("سعر الوحدة") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        COMMON_UNITS.forEach { u ->
+                            FilterChip(
+                                selected = editUnit == u,
+                                onClick = { editUnit = u },
+                                label = { Text(u, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
+                    if (validEdit) {
+                        Text(
+                            text = "الإجمالي الجديد: ${TripAccountingCalculator.formatMoney((qVal ?: 0.0) * (pVal ?: 0.0))}",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontFamily = FontFamily.Monospace,
+                            fontWeight = FontWeight.Bold,
+                            color = Color(0xFF059669)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    enabled = validEdit,
+                    onClick = {
+                        val cleanFish = editFishName.trim()
+                        val newQ = qVal ?: targetCatch.quantityOrWeight
+                        val newP = pVal ?: targetCatch.unitPrice
+                        val updatedItem = targetCatch.copy(
+                            fishName = cleanFish,
+                            quantityOrWeight = newQ,
+                            unitLabel = editUnit,
+                            unitPrice = newP,
+                            totalPrice = newQ * newP
+                        )
+                        editingCatch = null
+                        scope.launch {
+                            withContext(Dispatchers.IO) {
+                                dao.updateCatch(updatedItem)
+                                dao.touchUpdated(accountingId)
+                            }
+                            CustomFishSpeciesStore.addSpecies(context, listOf(cleanFish))
+                            snackbarHostState.showSnackbar("تم تحديث الصنف \"$cleanFish\" ✓")
+                        }
+                    }
+                ) {
+                    Text("حفظ التعديل", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingCatch = null }) {
+                    Text("إلغاء")
+                }
+            }
+        )
     }
 
     if (showRenameDialog && accounting != null) {
@@ -1588,12 +1704,25 @@ private fun SalesTabContent(
     catches: List<TripCatchEntity>,
     totalSales: Double,
     onAddCatch: (fishName: String, qty: Double, unit: String, unitPrice: Double) -> Unit,
+    onEditCatch: (TripCatchEntity) -> Unit,
     onDeleteCatch: (TripCatchEntity) -> Unit
 ) {
+    val context = LocalContext.current
     var fishNameText by remember { mutableStateOf("") }
     var quantityText by remember { mutableStateOf("") }
     var unitLabel by remember { mutableStateOf("كجم") }
     var unitPriceText by remember { mutableStateOf("") }
+
+    val availableSpecies = remember(catches) {
+        val base = CustomFishSpeciesStore.getAllSelectableSpecies(context).toMutableList()
+        for (c in catches) {
+            val clean = c.fishName.trim()
+            if (clean.isNotEmpty() && clean !in base) {
+                base.add(clean)
+            }
+        }
+        base.toList()
+    }
 
     val parsedQty = parseArabicFriendlyDouble(quantityText)
     val parsedPrice = parseArabicFriendlyDouble(unitPriceText)
@@ -1629,7 +1758,7 @@ private fun SalesTabContent(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        COMMON_FISH_SPECIES.forEach { species ->
+                        availableSpecies.forEach { species ->
                             FilterChip(
                                 selected = fishNameText.trim() == species,
                                 onClick = { fishNameText = species },
@@ -1787,6 +1916,17 @@ private fun SalesTabContent(
                             fontWeight = FontWeight.ExtraBold,
                             color = Color(0xFF059669)
                         )
+                        IconButton(
+                            onClick = { onEditCatch(item) },
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.Edit,
+                                contentDescription = "تعديل الصنف",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                         IconButton(
                             onClick = { onDeleteCatch(item) },
                             modifier = Modifier.size(36.dp)

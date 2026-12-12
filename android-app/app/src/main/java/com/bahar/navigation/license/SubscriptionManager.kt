@@ -14,13 +14,16 @@ data class SubscriptionState(
     val expiresAtMs: Long,
     val activationKey: String? = null,
     val lastKnownTimeMs: Long = 0L,
-    val isClockTampered: Boolean = false
+    val isClockTampered: Boolean = false,
+    val isRevokedByAdmin: Boolean = false,
+    val revocationNotice: String? = null
 ) {
     fun effectiveNowMs(wallNowMs: Long = System.currentTimeMillis()): Long {
         return maxOf(wallNowMs, lastKnownTimeMs)
     }
 
     fun isCurrentlyActive(nowMs: Long = System.currentTimeMillis()): Boolean {
+        if (isRevokedByAdmin) return false
         if (!isPro) return false
         if (isLifetime || expiresAtMs == 0L) return true
         if (isClockTampered) return false
@@ -100,6 +103,26 @@ class SubscriptionManager(context: Context) {
 
     private fun loadState(): SubscriptionState {
         val (effectiveNow, clockTampered) = syncLastKnownTime()
+        val isRevoked = prefs.getBoolean(KEY_REVOKED_BY_ADMIN, false)
+        val pendingNotice = if (prefs.getBoolean(KEY_REVOCATION_NOTICE_PENDING, false)) {
+            prefs.getString(KEY_REVOCATION_MESSAGE, DEFAULT_REVOCATION_MESSAGE) ?: DEFAULT_REVOCATION_MESSAGE
+        } else {
+            null
+        }
+        if (isRevoked) {
+            return SubscriptionState(
+                deviceId = deviceId,
+                isPro = false,
+                isLifetime = false,
+                expiresAtMs = 0L,
+                activationKey = null,
+                lastKnownTimeMs = effectiveNow,
+                isClockTampered = clockTampered,
+                isRevokedByAdmin = true,
+                revocationNotice = pendingNotice
+            )
+        }
+
         val storedKey = prefs.getString(KEY_ACTIVATION, null)
         val isPro = prefs.getBoolean(KEY_IS_PRO, false)
         val isLifetime = prefs.getBoolean(KEY_IS_LIFETIME, false)
@@ -111,7 +134,9 @@ class SubscriptionManager(context: Context) {
             expiresAtMs = expiresAtMs,
             activationKey = storedKey,
             lastKnownTimeMs = effectiveNow,
-            isClockTampered = clockTampered
+            isClockTampered = clockTampered,
+            isRevokedByAdmin = false,
+            revocationNotice = pendingNotice
         )
         return if (current.isCurrentlyActive(effectiveNow)) {
             current
@@ -124,9 +149,58 @@ class SubscriptionManager(context: Context) {
         _state.value = loadState()
     }
 
+    /**
+     * إلغاء التفعيل المحلي فوراً في EncryptedSharedPreferences وإعادة التطبيق للخطة المجانية (5 نقاط)
+     * عند تلقي حالة revoked أو isActive == false من لوحة التحكم.
+     */
+    fun revokeFromServer(message: String = DEFAULT_REVOCATION_MESSAGE) {
+        val cleanMessage = message.ifBlank { DEFAULT_REVOCATION_MESSAGE }
+        val previousKey = prefs.getString(KEY_ACTIVATION, null)
+        val editor = prefs.edit()
+            .putBoolean(KEY_IS_PRO, false)
+            .putBoolean(KEY_IS_LIFETIME, false)
+            .putLong(KEY_EXPIRES_AT, 0L)
+            .remove(KEY_ACTIVATION)
+            .putBoolean(KEY_REVOKED_BY_ADMIN, true)
+            .putBoolean(KEY_REVOCATION_NOTICE_PENDING, true)
+            .putString(KEY_REVOCATION_MESSAGE, cleanMessage)
+        if (!previousKey.isNullOrBlank()) {
+            editor.putString(KEY_REVOKED_KEY, previousKey)
+        }
+        editor.apply()
+        _state.value = loadState()
+    }
+
+    fun dismissRevocationNotice() {
+        prefs.edit()
+            .putBoolean(KEY_REVOCATION_NOTICE_PENDING, false)
+            .apply()
+        _state.value = loadState()
+    }
+
+    fun clearAdminRevocationFlagIfReactivated() {
+        if (!prefs.getBoolean(KEY_REVOKED_BY_ADMIN, false)) return
+        prefs.edit()
+            .putBoolean(KEY_REVOKED_BY_ADMIN, false)
+            .putBoolean(KEY_REVOCATION_NOTICE_PENDING, false)
+            .remove(KEY_REVOCATION_MESSAGE)
+            .remove(KEY_REVOKED_KEY)
+            .apply()
+        _state.value = loadState()
+    }
+
     fun activateWithOfflineKey(rawKey: String): OfflineVerificationResult {
         val (effectiveNow, clockTampered) = syncLastKnownTime()
         val cleanKey = ActivationCrypto.cleanActivationKey(rawKey)
+        val isRevoked = prefs.getBoolean(KEY_REVOKED_BY_ADMIN, false)
+        val revokedKey = prefs.getString(KEY_REVOKED_KEY, null)
+        if (isRevoked && !revokedKey.isNullOrBlank() && cleanKey == revokedKey) {
+            _state.value = loadState()
+            return OfflineVerificationResult(
+                valid = false,
+                reason = DEFAULT_REVOCATION_MESSAGE
+            )
+        }
         val result = ActivationCrypto.verifyOfflineKey(
             rawKey = cleanKey,
             deviceId = deviceId,
@@ -150,6 +224,10 @@ class SubscriptionManager(context: Context) {
             .putLong(KEY_EXPIRES_AT, result.expiresAtMs)
             .putString(KEY_ACTIVATION, cleanKey)
             .putLong(KEY_LAST_KNOWN_TIME, effectiveNow)
+            .putBoolean(KEY_REVOKED_BY_ADMIN, false)
+            .putBoolean(KEY_REVOCATION_NOTICE_PENDING, false)
+            .remove(KEY_REVOCATION_MESSAGE)
+            .remove(KEY_REVOKED_KEY)
             .apply()
 
         _state.value = loadState()
@@ -173,6 +251,7 @@ class SubscriptionManager(context: Context) {
 
     companion object {
         const val MAX_FREE_WAYPOINTS = 5
+        const val DEFAULT_REVOCATION_MESSAGE = "تم إيقاف اشتراكك من قبل الإدارة"
         private const val CLOCK_ROLLBACK_TOLERANCE_MS = 10L * 60L * 1000L
         private const val PREFS_FILE = "bahar_license_encrypted"
         private const val KEY_IS_PRO = "is_pro"
@@ -180,5 +259,9 @@ class SubscriptionManager(context: Context) {
         private const val KEY_EXPIRES_AT = "expires_at_ms"
         private const val KEY_ACTIVATION = "activation_key"
         private const val KEY_LAST_KNOWN_TIME = "last_known_time_ms"
+        private const val KEY_REVOKED_BY_ADMIN = "revoked_by_admin"
+        private const val KEY_REVOCATION_NOTICE_PENDING = "revocation_notice_pending"
+        private const val KEY_REVOCATION_MESSAGE = "revocation_message"
+        private const val KEY_REVOKED_KEY = "revoked_activation_key"
     }
 }

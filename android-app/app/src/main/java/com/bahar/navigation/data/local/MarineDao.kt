@@ -103,6 +103,9 @@ interface FishingLogDao {
     @Query("SELECT * FROM fishing_logs ORDER BY timestampMs DESC LIMIT :limit")
     suspend fun getRecent(limit: Int = 120): List<FishingLogEntity>
 
+    @Query("SELECT * FROM fishing_logs WHERE id = :id LIMIT 1")
+    suspend fun getById(id: Long): FishingLogEntity?
+
     @Query("SELECT COUNT(*) FROM fishing_logs WHERE trackId = :trackId")
     suspend fun countByTrackId(trackId: Long): Int
 
@@ -226,8 +229,23 @@ interface TripAccountingDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertCatch(item: TripCatchEntity): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertCatches(items: List<TripCatchEntity>)
+
+    @Update
+    suspend fun updateCatch(item: TripCatchEntity)
+
     @Delete
     suspend fun deleteCatch(item: TripCatchEntity)
+
+    @Query("SELECT invoiceId FROM imported_invoices")
+    suspend fun getImportedInvoiceIds(): List<String>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM imported_invoices WHERE invoiceId = :invoiceId)")
+    suspend fun isInvoiceImported(invoiceId: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertImportedInvoice(entry: ImportedInvoiceEntity)
 }
 
 

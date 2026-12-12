@@ -775,7 +775,9 @@ fun MapLibreScreen(
                 map.addMarker(opts)
             }
             for (zone in filteredZones) {
-                if (zone.source != "overpass") {
+                val isWideAbundanceCircle = zone.type == MarineZoneType.FISHING_HOTSPOT &&
+                    (zone.source == "dashboard" || zone.radiusMeters >= 1000.0)
+                if (zone.source != "overpass" && !isWideAbundanceCircle) {
                     val tag = when (zone.type) {
                         MarineZoneType.DANGER_REEF -> "تحذير"
                         MarineZoneType.SHALLOW_SHOAL -> "عارية"
@@ -2772,14 +2774,30 @@ fun MapLibreScreen(
                 is SelectedMapPoint.RemoteOrSeedZone -> {
                     val z = selection.zone
                     title = z.name
-                    categoryAr = z.type.labelAr
-                    seasonOrDetails = buildString {
-                        if (z.seasonLabel.isNotBlank()) append("الموسم: ${z.seasonLabel}")
-                        if (z.description.isNotBlank()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(z.description)
+                    val radiusKmLabel = if (z.type == MarineZoneType.FISHING_HOTSPOT && (z.source == "dashboard" || z.radiusMeters >= 1000.0)) {
+                        " · نطاق ${"%.1f".format(Locale.US, maxOf(z.radiusMeters, 1500.0) / 1000.0)} كم"
+                    } else ""
+                    categoryAr = "${z.type.labelAr}$radiusKmLabel"
+                    seasonOrDetails = if (z.type == MarineZoneType.FISHING_HOTSPOT) {
+                        buildString {
+                            if (z.description.isNotBlank()) {
+                                append("الأسماك وطريقة الصيد: ${z.description}")
+                            }
+                            if (z.seasonLabel.isNotBlank()) {
+                                if (isNotEmpty()) append("\n")
+                                append("أفضل ظروف الرياح والقمر والموسم: ${z.seasonLabel}")
+                            }
+                            if (isEmpty()) append("قطاع وفرة صيد عام معتمد للعمل أوفلاين")
                         }
-                        if (isEmpty()) append("نقطة بحرية مدمجة للعمل أوفلاين")
+                    } else {
+                        buildString {
+                            if (z.seasonLabel.isNotBlank()) append("الموسم: ${z.seasonLabel}")
+                            if (z.description.isNotBlank()) {
+                                if (isNotEmpty()) append(" · ")
+                                append(z.description)
+                            }
+                            if (isEmpty()) append("نقطة بحرية مدمجة للعمل أوفلاين")
+                        }
                     }
                     targetLat = z.latitude
                     targetLon = z.longitude
@@ -3551,14 +3569,15 @@ private fun ensureMarineOverlayLayers(style: Style) {
         style.addSource(GeoJsonSource("bahar_hotspot_src", emptyFeatureCollection()))
         style.addLayer(
             FillLayer("bahar_hotspot_fill", "bahar_hotspot_src").withProperties(
-                PropertyFactory.fillColor("#0284C7"),
-                PropertyFactory.fillOpacity(0.22f)
+                PropertyFactory.fillColor("#10B981"),
+                PropertyFactory.fillOpacity(0.20f)
             )
         )
         style.addLayer(
             LineLayer("bahar_hotspot_stroke", "bahar_hotspot_src").withProperties(
                 PropertyFactory.lineColor("#059669"),
-                PropertyFactory.lineWidth(2.4f)
+                PropertyFactory.lineWidth(1.8f),
+                PropertyFactory.lineOpacity(0.65f)
             )
         )
     }
@@ -3834,7 +3853,8 @@ private fun updateMarineGeoJsonSources(
     val hotspotFeatures = mutableListOf<JSONObject>()
     for (z in visibleZones) {
         if (z.type == MarineZoneType.FISHING_HOTSPOT) {
-            hotspotFeatures.add(circlePolygonFeature(z.latitude, z.longitude, z.radiusMeters, zoneId = z.id))
+            val effectiveRadius = if (z.source == "dashboard") maxOf(z.radiusMeters, 1500.0) else z.radiusMeters
+            hotspotFeatures.add(circlePolygonFeature(z.latitude, z.longitude, effectiveRadius, zoneId = z.id))
         }
     }
     for (wp in visibleWaypoints) {

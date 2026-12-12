@@ -176,7 +176,18 @@ data class TripAccountingEntity(
     val tripTitle: String,
     val notes: String = "",
     val createdAtMs: Long = System.currentTimeMillis(),
-    val updatedAtMs: Long = System.currentTimeMillis()
+    val updatedAtMs: Long = System.currentTimeMillis(),
+    val importedInvoiceId: String = ""
+)
+
+@Entity(tableName = "imported_invoices")
+data class ImportedInvoiceEntity(
+    @PrimaryKey val invoiceId: String,
+    val firestoreDocId: String,
+    val accountingId: Long,
+    val traderName: String,
+    val totalAmount: Double,
+    val importedAtMs: Long = System.currentTimeMillis()
 )
 
 @Entity(
