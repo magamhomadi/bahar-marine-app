@@ -2353,7 +2353,7 @@ private fun BaharRootApp(
                         )
                         NavigationDrawerItem(
                             label = { Text("المساهمة المجهولة في خريطة وفرة الأسماك") },
-                            icon = { Icon(BaharIcons.FishingLog, contentDescription = null) },
+                            icon = { Icon(BaharIcons.FishCatch, contentDescription = null) },
                             badge = {
                                 Text(
                                     text = if (anonymousCatchInsightsEnabled) "مفعّل" else "متوقف",
@@ -3983,7 +3983,7 @@ private fun BaharRootApp(
                             lon = reportLon,
                             fishType = fishName,
                             abundance = CatchAbundance.EXCELLENT.labelAr,
-                            fishingMethod = if (activeTripConfig.isActive) activeTripConfig.method.labelAr else null,
+                            fishingMethod = if (activeTripConfig.isActive) activeTripConfig.preferredMethod.labelAr else null,
                             windKnots = weatherCache.activeWindKnots()
                         )
                     }

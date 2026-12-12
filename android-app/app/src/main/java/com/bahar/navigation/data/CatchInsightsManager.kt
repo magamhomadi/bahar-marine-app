@@ -92,8 +92,12 @@ object CatchInsightsManager {
             val cal = Calendar.getInstance()
             val month = cal.get(Calendar.MONTH) + 1 // 1-12
 
-            val resolvedMoon = moonPhase?.trim()?.takeIf { it.isNotEmpty() } ?: runCatching {
-                MoonSolunarEngine.computeDay(cal, lon).phaseNameAr
+            val resolvedMoon: String? = moonPhase?.trim()?.takeIf { it.isNotEmpty() } ?: runCatching {
+                MoonSolunarEngine.calculateForDay(
+                    dayOffset = 0,
+                    epochMs = cal.timeInMillis,
+                    longitudeDeg = lon
+                ).phaseNameAr
             }.getOrNull()
 
             val cleanAbundance = abundance.trim().takeIf { it.isNotEmpty() } ?: "وفيرة"
